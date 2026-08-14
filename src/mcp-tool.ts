@@ -5,13 +5,19 @@
  * schema, the trust-boundary checks, and the handler can be tested without
  * standing up a stdio server.
  */
-import { statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { reviewRepository } from "./core.js";
+import { renderMarkdown } from "./report.js";
 
 export const REVIEW_TOOL_NAME = "review_repository";
+
+/**
+ * Tighter than the CLI's limit: an MCP response is spent from a context
+ * window, so a repository with thousands of changed files must not fill it.
+ */
+export const MAX_LISTED_FILES = 200;
 
 export const REVIEW_TOOL_TITLE = "Review Git repository";
 
@@ -83,20 +89,6 @@ export function resolveRepoPath(root: string, requested?: string): string {
   return target;
 }
 
-function assertDirectory(path: string): void {
-  let stats;
-  try {
-    stats = statSync(path);
-  } catch (error) {
-    throw new RepoPathError(
-      `Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (!stats.isDirectory()) {
-    throw new RepoPathError(`Not a directory: ${path}`);
-  }
-}
-
 function toErrorResult(error: unknown): CallToolResult {
   const message = error instanceof Error ? error.message : String(error);
   return { content: [{ type: "text", text: message }], isError: true };
@@ -112,13 +104,18 @@ export function createReviewRepositoryHandler(root: string) {
   return async (input: ReviewRepositoryInput): Promise<CallToolResult> => {
     try {
       const repositoryPath = resolveRepoPath(root, input.repoPath);
-      assertDirectory(repositoryPath);
-      // No validationCommands: command execution is a CLI-only capability.
-      const report = await reviewRepository({
-        repositoryPath,
-        baseRef: input.baseRef,
-      });
-      return { content: [{ type: "text", text: report }] };
+      // Same core, same result type as the CLI — this adapter renders, it does
+      // not re-implement review logic. No validation commands are passed, and
+      // `allowValidation: false` means core would reject them if they were.
+      const result = await reviewRepository(
+        { repositoryPath, baseRef: input.baseRef },
+        { allowValidation: false },
+      );
+      return {
+        content: [
+          { type: "text", text: renderMarkdown(result, { maxListedFiles: MAX_LISTED_FILES }) },
+        ],
+      };
     } catch (error) {
       return toErrorResult(error);
     }

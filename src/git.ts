@@ -97,10 +97,6 @@ function commitExists(root: string, ref: string): boolean {
  * one whose trunk is named something else entirely). Callers then report only
  * working-tree changes, which is still accurate.
  */
-export function resolveBaseRef(repositoryPath: string, baseRef?: string): string | null {
-  return resolveBaseRefFromRoot(repositoryRoot(repositoryPath), baseRef);
-}
-
 function resolveBaseRefFromRoot(root: string, baseRef?: string): string | null {
   if (baseRef !== undefined) {
     const ref = baseRef.trim();
@@ -125,7 +121,25 @@ function resolveBaseRefFromRoot(root: string, baseRef?: string): string | null {
   return FALLBACK_BASE_REFS.find((candidate) => commitExists(root, candidate)) ?? null;
 }
 
-export function changedFiles(repositoryPath: string, baseRef?: string): ChangedFile[] {
+/** What git could tell us about a repository, before any presentation concerns. */
+export type GitInspection = {
+  /** Working-tree root, which may be above the path the caller asked about. */
+  root: string;
+  /** Resolved base revision, or null when no trunk could be identified. */
+  baseRef: string | null;
+  changedFiles: ChangedFile[];
+};
+
+/**
+ * Inspects a repository once, returning the resolved root and base ref
+ * alongside the changes.
+ *
+ * The root and base ref are part of the result rather than internal details:
+ * a review compared against nothing (base ref null) reports very different
+ * changes from one compared against a trunk, and the caller has to be able to
+ * say which happened.
+ */
+export function inspectChanges(repositoryPath: string, baseRef?: string): GitInspection {
   const root = repositoryRoot(repositoryPath);
   const base = resolveBaseRefFromRoot(root, baseRef);
 
@@ -142,7 +156,10 @@ export function changedFiles(repositoryPath: string, baseRef?: string): ChangedF
     }
   }
 
-  return [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const changedFiles = [...files.values()].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
+  return { root, baseRef: base, changedFiles };
 }
 
 /** Changes between the merge base of `base` and HEAD, and HEAD. */

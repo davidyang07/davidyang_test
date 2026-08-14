@@ -1,0 +1,13 @@
+{
+  // Build config: production sources only.
+  //
+  // The base config also includes test/ so `npm run typecheck` covers the
+  // tests. Building with it would emit dist/src/... plus compiled copies of
+  // every test, which is why the published `bin` path had drifted. Restricting
+  // the build to src/ keeps dist/ shippable and makes dist/cli.js real.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src"
+  },
+  "include": ["src/**/*.ts"]
+}

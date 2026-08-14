@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OUTPUT_FILE, USAGE, UsageError, parseArgs } from "../src/cli-args.js";
+import { DEFAULT_OUTPUT_FILE, USAGE, UsageError, parseArgs } from "../src/cli-args.js";
 
 function parseReview(argv: string[]) {
   const args = parseArgs(argv);
@@ -85,10 +85,10 @@ describe("parseArgs", () => {
 });
 
 describe("--format contract", () => {
-  it("accepts the implemented format", () => {
-    expect(parseReview(["review", "--repo", "/r", "--format", "markdown"]).format).toBe(
-      "markdown",
-    );
+  it("defaults to markdown and accepts both real formats", () => {
+    expect(parseReview(["review", "--repo", "/r"]).format).toBe("markdown");
+    expect(parseReview(["review", "--repo", "/r", "--format", "markdown"]).format).toBe("markdown");
+    expect(parseReview(["review", "--repo", "/r", "--format", "json"]).format).toBe("json");
   });
 
   it("rejects an unknown format value", () => {
@@ -96,19 +96,27 @@ describe("--format contract", () => {
       /Unsupported --format value: xml/,
     );
   });
+});
 
-  it("rejects json loudly instead of silently writing markdown", () => {
-    expect(() => parseArgs(["review", "--repo", "/r", "--format", "json"])).toThrow(
-      /not implemented/,
-    );
+describe("--out", () => {
+  it("is optional and taken verbatim, including paths with spaces", () => {
+    expect(parseReview(["review", "--repo", "/r"]).outputPath).toBeUndefined();
+    expect(
+      parseReview(["review", "--repo", "/r", "--out", "../out dir/report.md"]).outputPath,
+    ).toBe("../out dir/report.md");
   });
 });
 
 describe("USAGE", () => {
-  it("documents the real output file, the exit codes and the CLI-only capability", () => {
-    expect(USAGE).toContain(OUTPUT_FILE);
+  it("documents the default output files, exit codes and the CLI-only capability", () => {
+    expect(USAGE).toContain(DEFAULT_OUTPUT_FILE.markdown);
+    expect(USAGE).toContain(DEFAULT_OUTPUT_FILE.json);
     expect(USAGE).toContain("--base-ref");
     expect(USAGE).toMatch(/Exit codes/);
     expect(USAGE).toMatch(/not exposed over MCP/);
+  });
+
+  it("states that a failed validation does not change the exit code", () => {
+    expect(USAGE).toMatch(/FAILED does not change this/);
   });
 });

@@ -2,8 +2,9 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    // `tsc` emits compiled copies of test/ into dist/, which vitest would
-    // otherwise run as well — doubling every test and running stale builds.
+    // `npm run build` compiles src/ only, so dist/ holds no tests to rediscover.
+    // Kept as a guard: building with the base tsconfig (which includes test/ for
+    // typechecking) would otherwise make vitest run stale compiled copies too.
     exclude: ["node_modules/**", "dist/**"],
   },
 });

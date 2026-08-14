@@ -90,6 +90,8 @@ describe("review_repository handler", () => {
     const result = await handler({ repoPath: "does-not-exist" });
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toMatch(/Cannot read/);
+    // Path validation belongs to git.ts, which distinguishes a missing path
+    // from a non-repository; the adapter only has to surface it as a tool error.
+    expect(JSON.stringify(result.content)).toMatch(/does not exist/);
   });
 });

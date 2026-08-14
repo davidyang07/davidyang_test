@@ -7,6 +7,9 @@ export const DEFAULT_TIMEOUT_MS = 120_000;
 /** Cap per stream, so a chatty command cannot blow up the report or a context window. */
 export const DEFAULT_MAX_OUTPUT_BYTES = 32 * 1024;
 
+/** How long a killed process tree is given to close before the result is settled anyway. */
+const KILL_GRACE_MS = 5_000;
+
 export type ValidationOptions = {
   timeoutMs?: number;
   /** Bytes retained per stream (stdout and stderr are capped independently). */
@@ -51,7 +54,11 @@ function killTree(child: ChildProcess) {
     return;
   }
   if (process.platform === "win32") {
-    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+    const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+    // Without a listener, a failed taskkill spawn emits an unhandled 'error'
+    // event, which would take down the inspector itself. Nothing useful can be
+    // done about it here: the grace timer below settles the result either way.
+    killer.on("error", () => {});
     return;
   }
   try {
@@ -95,9 +102,20 @@ export function runValidation(
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    // Cleared on settle; `graceTimer` is only armed if the timeout fires.
+    let graceTimer: NodeJS.Timeout | undefined;
+
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child);
+      // Killing the tree normally triggers 'close' immediately. It does not if
+      // a grandchild escaped the process group and still holds the output pipe
+      // open, so the timeout resolves the result itself rather than waiting
+      // forever for a process it has already given up on.
+      graceTimer = setTimeout(() => {
+        settle("failed", `timed out after ${timeoutMs}ms (process tree kill did not complete)`);
+      }, KILL_GRACE_MS);
+      graceTimer.unref();
     }, timeoutMs);
     timer.unref();
 
@@ -110,6 +128,7 @@ export function runValidation(
       }
       settled = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       resolve({
         command,
         status,

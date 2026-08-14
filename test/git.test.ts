@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { GitError, changedFiles, resolveBaseRef } from "../src/git.js";
+import { GitError, inspectChanges } from "../src/git.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -50,7 +50,7 @@ afterEach(() => {
   }
 });
 
-describe("changedFiles", () => {
+describe("inspectChanges", () => {
   it("reports adds, modifications, deletions, renames and untracked files with spaces in their names", () => {
     const repository = newRepository();
     git(repository, "checkout", "-q", "-b", "feature");
@@ -61,7 +61,7 @@ describe("changedFiles", () => {
     commit(repository, "the change");
     write(repository, "untracked file.txt", "scratch\n");
 
-    expect(changedFiles(repository)).toEqual([
+    expect(inspectChanges(repository).changedFiles).toEqual([
       { path: "added file.txt", status: "added" },
       { path: "gone.txt", status: "deleted" },
       { path: "keep me.txt", status: "modified" },
@@ -76,7 +76,7 @@ describe("changedFiles", () => {
     write(repository, "a  b  c .txt", "tricky\n");
     write(repository, "dir with spaces/dèep fïle.txt", "tricky\n");
 
-    expect(changedFiles(repository).map((file) => file.path)).toEqual([
+    expect(inspectChanges(repository).changedFiles.map((file) => file.path)).toEqual([
       "a  b  c .txt",
       "dir with spaces/dèep fïle.txt",
     ]);
@@ -88,7 +88,7 @@ describe("changedFiles", () => {
     const repository = newRepository();
     git(repository, "mv", "old name.txt", "moved name.txt");
 
-    expect(changedFiles(repository)).toEqual([
+    expect(inspectChanges(repository).changedFiles).toEqual([
       { path: "moved name.txt", status: "renamed", previousPath: "old name.txt" },
     ]);
   });
@@ -99,7 +99,7 @@ describe("changedFiles", () => {
     git(repository, "config", "status.renames", "false");
     git(repository, "mv", "old name.txt", "moved name.txt");
 
-    expect(changedFiles(repository)).toEqual([
+    expect(inspectChanges(repository).changedFiles).toEqual([
       { path: "moved name.txt", status: "renamed", previousPath: "old name.txt" },
     ]);
   });
@@ -111,7 +111,7 @@ describe("changedFiles", () => {
     write(repository, "keep me.txt", "edited but not staged\n");
     git(repository, "rm", "-q", "gone.txt");
 
-    expect(changedFiles(repository)).toEqual([
+    expect(inspectChanges(repository).changedFiles).toEqual([
       { path: "gone.txt", status: "deleted" },
       { path: "keep me.txt", status: "modified" },
       { path: "staged new.txt", status: "added" },
@@ -126,7 +126,7 @@ describe("changedFiles", () => {
     write(repository, "added file.txt", "new, then edited\n");
 
     // Relative to `main` the file is new, even though the working tree has since edited it.
-    expect(changedFiles(repository)).toEqual([{ path: "added file.txt", status: "added" }]);
+    expect(inspectChanges(repository).changedFiles).toEqual([{ path: "added file.txt", status: "added" }]);
   });
 
   it("lists untracked files in a repository with no commits", () => {
@@ -134,7 +134,7 @@ describe("changedFiles", () => {
     git(repository, "init", "-q", "-b", "main", ".");
     write(repository, "first file.txt", "hello\n");
 
-    expect(changedFiles(repository)).toEqual([{ path: "first file.txt", status: "untracked" }]);
+    expect(inspectChanges(repository).changedFiles).toEqual([{ path: "first file.txt", status: "untracked" }]);
   });
 
   it("inspects a repository whose trunk is called master", () => {
@@ -143,14 +143,14 @@ describe("changedFiles", () => {
     write(repository, "added file.txt", "new\n");
     commit(repository, "add a file");
 
-    expect(changedFiles(repository)).toEqual([{ path: "added file.txt", status: "added" }]);
+    expect(inspectChanges(repository).changedFiles).toEqual([{ path: "added file.txt", status: "added" }]);
   });
 
   it("accepts a path inside the working tree and returns root-relative paths", () => {
     const repository = newRepository();
     write(repository, "docs/new note.md", "note\n");
 
-    expect(changedFiles(join(repository, "docs"))).toEqual([
+    expect(inspectChanges(join(repository, "docs")).changedFiles).toEqual([
       { path: "docs/new note.md", status: "untracked" },
     ]);
   });
@@ -158,25 +158,25 @@ describe("changedFiles", () => {
   it("fails with a useful error for a path that is not a Git working tree", () => {
     const directory = temporaryDirectory();
 
-    expect(() => changedFiles(directory)).toThrowError(
+    expect(() => inspectChanges(directory)).toThrowError(
       expect.objectContaining({ code: "not-a-repository" }),
     );
-    expect(() => changedFiles(directory)).toThrowError(/Not a Git working tree/);
+    expect(() => inspectChanges(directory)).toThrowError(/Not a Git working tree/);
   });
 
   it("fails with a useful error for a path that does not exist", () => {
     const missing = join(temporaryDirectory(), "no such directory");
 
-    expect(() => changedFiles(missing)).toThrowError(/does not exist/);
+    expect(() => inspectChanges(missing)).toThrowError(/does not exist/);
   });
 
   it("fails with a useful error for an explicitly invalid base ref", () => {
     const repository = newRepository();
 
-    expect(() => changedFiles(repository, "no-such-branch")).toThrowError(
+    expect(() => inspectChanges(repository, "no-such-branch")).toThrowError(
       expect.objectContaining({ code: "invalid-base-ref" }),
     );
-    expect(() => changedFiles(repository, "no-such-branch")).toThrowError(
+    expect(() => inspectChanges(repository, "no-such-branch")).toThrowError(
       /Base ref not found in repository: no-such-branch/,
     );
   });
@@ -184,58 +184,58 @@ describe("changedFiles", () => {
   it("does not treat a base ref as a git option", () => {
     const repository = newRepository();
 
-    expect(() => changedFiles(repository, "--all")).toThrowError(
+    expect(() => inspectChanges(repository, "--all")).toThrowError(
       expect.objectContaining({ code: "invalid-base-ref" }),
     );
   });
 });
 
-describe("resolveBaseRef", () => {
+describe("base ref resolution", () => {
   it("returns an explicit base ref that resolves to a commit", () => {
     const repository = newRepository();
 
-    expect(resolveBaseRef(repository, "HEAD")).toBe("HEAD");
-    expect(resolveBaseRef(repository, "main")).toBe("main");
+    expect(inspectChanges(repository, "HEAD").baseRef).toBe("HEAD");
+    expect(inspectChanges(repository, "main").baseRef).toBe("main");
   });
 
   it("falls back to main when no base ref is given", () => {
-    expect(resolveBaseRef(newRepository())).toBe("main");
+    expect(inspectChanges(newRepository()).baseRef).toBe("main");
   });
 
   it("falls back to master when the repository has no main", () => {
-    expect(resolveBaseRef(newRepository("master"))).toBe("master");
+    expect(inspectChanges(newRepository("master")).baseRef).toBe("master");
   });
 
   it("prefers origin/HEAD over local trunk names", () => {
     const repository = newRepository();
     git(repository, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
 
-    expect(resolveBaseRef(repository)).toBe("origin/HEAD");
+    expect(inspectChanges(repository).baseRef).toBe("origin/HEAD");
   });
 
   it("returns null when no trunk can be identified", () => {
     const repository = newRepository("trunk");
 
-    expect(resolveBaseRef(repository)).toBeNull();
+    expect(inspectChanges(repository).baseRef).toBeNull();
   });
 
   it("returns null for a repository with no commits", () => {
     const repository = temporaryDirectory();
     git(repository, "init", "-q", "-b", "main", ".");
 
-    expect(resolveBaseRef(repository)).toBeNull();
+    expect(inspectChanges(repository).baseRef).toBeNull();
   });
 
   it("reports changes against the working tree alone when there is no trunk", () => {
     const repository = newRepository("trunk");
     write(repository, "added file.txt", "new\n");
 
-    expect(changedFiles(repository)).toEqual([{ path: "added file.txt", status: "untracked" }]);
+    expect(inspectChanges(repository).changedFiles).toEqual([{ path: "added file.txt", status: "untracked" }]);
   });
 
   it("throws GitError, not a raw child-process error, for an empty base ref", () => {
     const repository = newRepository();
 
-    expect(() => resolveBaseRef(repository, "  ")).toThrowError(GitError);
+    expect(() => inspectChanges(repository, "  ")).toThrowError(GitError);
   });
 });

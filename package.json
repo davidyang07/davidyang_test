@@ -5,10 +5,10 @@
   "type": "module",
   "description": "A repository review tool with CLI and MCP interfaces.",
   "bin": {
-    "inspector": "./dist/src/cli.js"
+    "inspector": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "inspector": "tsx src/cli.ts",
     "mcp-server": "tsx src/mcp-server.ts",
     "test": "vitest run",

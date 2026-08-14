@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-import { statSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  DEFAULT_OUTPUT_FILE,
   EXIT_OK,
   EXIT_USAGE_OR_FATAL,
-  OUTPUT_FILE,
   USAGE,
   UsageError,
   parseArgs,
 } from "./cli-args.js";
 import { reviewRepository } from "./core.js";
+import { renderJson, renderMarkdown } from "./report.js";
 
 /**
  * Turns an unknown thrown value into something a developer can act on: message
@@ -30,20 +31,6 @@ function describeError(error: unknown): string {
     : error.message;
 }
 
-function assertReadableDirectory(repositoryPath: string): void {
-  let stats;
-  try {
-    stats = statSync(repositoryPath);
-  } catch (error) {
-    throw new UsageError(
-      `Cannot read repository path ${repositoryPath}: ${describeError(error)}`,
-    );
-  }
-  if (!stats.isDirectory()) {
-    throw new UsageError(`Repository path is not a directory: ${repositoryPath}`);
-  }
-}
-
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
 
@@ -52,19 +39,25 @@ async function main(): Promise<number> {
     return EXIT_OK;
   }
 
-  assertReadableDirectory(args.repositoryPath);
+  // Path and repository validation belong to git.ts, which already reports a
+  // missing directory, a non-directory and a non-repository distinctly.
+  const result = await reviewRepository(
+    {
+      repositoryPath: args.repositoryPath,
+      baseRef: args.baseRef,
+      // The developer running the CLI authorised these by typing them.
+      validationCommands: args.validations,
+    },
+    { allowValidation: true },
+  );
 
-  const report = await reviewRepository({
-    repositoryPath: args.repositoryPath,
-    baseRef: args.baseRef,
-    // The developer running the CLI authorised these by typing them.
-    validationCommands: args.validations,
-    format: args.format,
-  });
-
-  const outputPath = resolve(process.cwd(), OUTPUT_FILE);
+  const report = args.format === "json" ? renderJson(result) : renderMarkdown(result);
+  const outputPath = resolve(process.cwd(), args.outputPath ?? DEFAULT_OUTPUT_FILE[args.format]);
   writeFileSync(outputPath, report, "utf8");
-  console.log(`Review report written to ${outputPath}`);
+
+  const failed = result.validationResults.filter((item) => item.status === "failed").length;
+  const summary = `${result.changedFiles.length} changed file(s), ${result.validationResults.length} validation(s), ${failed} failed`;
+  console.log(`Review report written to ${outputPath} — ${summary}`);
   return EXIT_OK;
 }
 

@@ -5,18 +5,26 @@
  * tested without executing the command.
  */
 
-export const OUTPUT_FILE = "review-report.md";
-
-/** Exit codes are part of the CLI contract — CI may gate on them. */
-export const EXIT_OK = 0;
-export const EXIT_USAGE_OR_FATAL = 1;
-/** Reserved: report written, but a validation command failed. Not emitted yet. */
-export const EXIT_VALIDATION_FAILED = 2;
-
 export type OutputFormat = "markdown" | "json";
 
-/** Formats `core.reviewRepository()` can actually produce today. */
-export const IMPLEMENTED_FORMATS: OutputFormat[] = ["markdown"];
+/** Default report filename per format, relative to the current directory. */
+export const DEFAULT_OUTPUT_FILE: Record<OutputFormat, string> = {
+  markdown: "review-report.md",
+  json: "review-report.json",
+};
+
+/**
+ * Exit codes are part of the CLI contract.
+ *
+ * A failing validation command is a *result*, not an inspector failure: the
+ * tool was asked to report what happened and did so. Reporting it through the
+ * exit code as well would conflate "the inspector broke" with "your tests are
+ * red", and would make the exit status depend on which commands the caller
+ * happened to pass. Scripts that need to gate on validation outcomes read
+ * `--format json`, where each result carries its own status.
+ */
+export const EXIT_OK = 0;
+export const EXIT_USAGE_OR_FATAL = 1;
 
 export type ParsedArgs =
   | { command: "help" }
@@ -25,6 +33,7 @@ export type ParsedArgs =
       repositoryPath: string;
       baseRef?: string;
       format: OutputFormat;
+      outputPath?: string;
       validations: string[];
     };
 
@@ -36,22 +45,25 @@ export class UsageError extends Error {
   }
 }
 
-export const USAGE = `Repository Inspector — inspect a Git repository and write a Markdown review report.
+export const USAGE = `Repository Inspector — inspect a Git repository and write a review report.
 
 Usage:
   inspector review --repo <path> [options]
   inspector --help
 
 Commands:
-  review                    Inspect a repository and write ${OUTPUT_FILE} to the
-                            current working directory.
+  review                    Inspect a repository and write a report.
 
 Options:
   --repo <path>             Git repository to inspect. Required. Quote paths that
                             contain spaces.
-  --base-ref <ref>          Ref to diff HEAD against. Default: main.
-  --format <markdown|json>  Report format. Only "markdown" is implemented; "json"
-                            is rejected rather than silently downgraded.
+  --base-ref <ref>          Ref to diff HEAD against. Defaults to origin/HEAD,
+                            then main, then master.
+  --format <markdown|json>  Report format. Default: markdown. Both are real
+                            renderings of the same review result.
+  --out <path>              Where to write the report. Defaults to
+                            ${DEFAULT_OUTPUT_FILE.markdown} or ${DEFAULT_OUTPUT_FILE.json}
+                            in the current directory, depending on --format.
   --validate <command>      Shell command to run inside the repository after
                             inspection. Repeatable. Runs with the privileges of
                             the invoking shell, so it is a CLI-only capability
@@ -61,11 +73,12 @@ Options:
 Both "--flag value" and "--flag=value" are accepted.
 
 Exit codes:
-  0  Report written.
-  1  Usage error, or the inspection failed.
-  2  Reserved: report written but a validation command failed (not emitted yet).`;
+  0  The inspection completed and the report was written. A validation command
+     reporting FAILED does not change this — read the report, or --format json,
+     for validation outcomes.
+  1  Usage error, or the inspection itself failed.`;
 
-const VALUE_FLAGS = new Set(["--repo", "--base-ref", "--format", "--validate"]);
+const VALUE_FLAGS = new Set(["--repo", "--base-ref", "--format", "--out", "--validate"]);
 
 function splitToken(token: string): { flag: string; inlineValue?: string } {
   const equals = token.indexOf("=");
@@ -90,6 +103,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let repositoryPath: string | undefined;
   let baseRef: string | undefined;
   let format: OutputFormat = "markdown";
+  let outputPath: string | undefined;
   const validations: string[] = [];
 
   for (let index = 1; index < argv.length; index++) {
@@ -134,6 +148,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
       case "--format":
         format = parseFormat(value);
         break;
+      case "--out":
+        outputPath = value;
+        break;
       case "--validate":
         validations.push(value);
         break;
@@ -144,19 +161,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
     throw new UsageError('Missing required option --repo <path>. Run "inspector --help".');
   }
 
-  return { command: "review", repositoryPath, baseRef, format, validations };
+  return { command: "review", repositoryPath, baseRef, format, outputPath, validations };
 }
 
 function parseFormat(value: string): OutputFormat {
   if (value !== "markdown" && value !== "json") {
     throw new UsageError(`Unsupported --format value: ${value}. Expected markdown or json.`);
-  }
-  if (!IMPLEMENTED_FORMATS.includes(value)) {
-    throw new UsageError(
-      `--format ${value} is declared in the request contract but not implemented: ` +
-        "core.reviewRepository() returns Markdown only, so honouring it would mean writing " +
-        `Markdown to a file the caller expects to be ${value}. Use --format markdown.`,
-    );
   }
   return value;
 }

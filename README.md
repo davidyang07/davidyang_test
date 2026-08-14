@@ -57,13 +57,15 @@ npm run inspector -- review --repo ./path/to/repo --validate "npm test"
 npm run inspector -- --help
 ```
 
-The report is written to `review-report.md` in the current working directory.
+The report is written to `review-report.md` (or `review-report.json` with
+`--format json`) in the current working directory, unless `--out` says otherwise.
 
 | Option | Meaning |
 |---|---|
 | `--repo <path>` | Repository to inspect. Required. Quote paths containing spaces. |
-| `--base-ref <ref>` | Ref to diff `HEAD` against. Default `main`. |
-| `--format <markdown\|json>` | See "the `--format` contract" below. |
+| `--base-ref <ref>` | Ref to diff `HEAD` against. Defaults to `origin/HEAD`, then `main`, then `master`. |
+| `--format <markdown\|json>` | Report format. Default `markdown`. Both are real renderings of the same result. |
+| `--out <path>` | Where to write the report. Defaults per format. |
 | `--validate <command>` | Command to run in the repository. Repeatable. |
 | `-h`, `--help` | Usage. |
 
@@ -75,17 +77,14 @@ Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | Report written. |
-| `1` | Usage error, or the inspection failed. |
-| `2` | Reserved: report written but a validation command failed. Not emitted yet. |
+| `0` | The inspection completed and the report was written. |
+| `1` | Usage error, or the inspection itself failed. |
 
-### The `--format` contract
-
-`--format` is accepted by the CLI and declared on `ReviewRequest`, but
-`core.reviewRepository()` returns Markdown and nothing else — there is no JSON
-render path. Rather than write Markdown into a file the caller asked to be JSON,
-`--format json` fails with an explicit error. `--format markdown` is the default
-and the only implemented value.
+A validation command reporting `FAILED` does **not** change the exit code. The
+inspector was asked to report what happened and did so; conflating that with
+"the inspector broke" would make the exit status depend on which commands the
+caller happened to pass. Scripts that need to gate on validation outcomes read
+`--format json`, where every result carries its own `status`.
 
 ## MCP
 
@@ -118,16 +117,22 @@ are returned as MCP tool errors, so the long-lived stdio server survives them.
 ## Project layout
 
 ```text
-src/core.ts         shared review orchestration
+src/core.ts         review orchestration; enforces the validation capability
+src/types.ts        ReviewRequest / ReviewCapabilities / ReviewResult contracts
 src/cli.ts          command-line adapter
 src/cli-args.ts     CLI argument contract (flags, usage text, exit codes)
 src/mcp-server.ts   MCP stdio wiring
 src/mcp-tool.ts     MCP tool contract (input schema, path confinement, handler)
 src/git.ts          Git inspection
 src/validation.ts   validation execution
-src/report.ts       Markdown report generation
-test/               public starter tests
+src/report.ts       renderMarkdown / renderJson
+test/               tests
 ```
+
+Both adapters call `reviewRepository(request, capabilities)`, which returns a
+structured `ReviewResult`; `renderMarkdown` and `renderJson` are pure functions
+of that value. Neither adapter re-implements review logic, so the two interfaces
+cannot drift apart in what they report.
 
 When finished, submit via **Security → Report a vulnerability** on this
 repo — see `SECURITY.md` for exactly what to include. Do not reply by email;

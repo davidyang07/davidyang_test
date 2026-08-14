@@ -1,6 +1,10 @@
+export type ChangedFileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
+
 export type ChangedFile = {
   path: string;
-  status: "added" | "modified" | "deleted" | "untracked";
+  status: ChangedFileStatus;
+  /** Path the file had in the base revision. Only set when status is "renamed". */
+  previousPath?: string;
 };
 
 export type ValidationResult = {

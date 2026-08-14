@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import { OUTPUT_FILE, USAGE, UsageError, parseArgs } from "../src/cli-args.js";
+
+function parseReview(argv: string[]) {
+  const args = parseArgs(argv);
+  if (args.command !== "review") throw new Error("expected a review command");
+  return args;
+}
+
+describe("parseArgs", () => {
+  it("keeps repository paths that contain spaces intact", () => {
+    const args = parseReview(["review", "--repo", "/work/my repo/inner dir"]);
+    expect(args.repositoryPath).toBe("/work/my repo/inner dir");
+  });
+
+  it("accepts --flag=value as well as --flag value", () => {
+    const args = parseReview(["review", "--repo=/work/my repo", "--base-ref=origin/main"]);
+    expect(args.repositoryPath).toBe("/work/my repo");
+    expect(args.baseRef).toBe("origin/main");
+  });
+
+  it("collects repeated --validate commands in order", () => {
+    const args = parseReview([
+      "review",
+      "--repo",
+      "/work/sample",
+      "--validate",
+      "npm test",
+      "--validate",
+      "npm run lint",
+    ]);
+    expect(args.validations).toEqual(["npm test", "npm run lint"]);
+  });
+
+  it("defaults to markdown and no base ref", () => {
+    const args = parseReview(["review", "--repo", "/work/sample"]);
+    expect(args.format).toBe("markdown");
+    expect(args.baseRef).toBeUndefined();
+  });
+
+  it("rejects a missing option value instead of consuming the next flag", () => {
+    expect(() => parseArgs(["review", "--repo", "--base-ref", "main"])).toThrow(
+      /--repo requires a value/,
+    );
+    expect(() => parseArgs(["review", "--repo", "/work/sample", "--validate"])).toThrow(
+      /--validate requires a value/,
+    );
+  });
+
+  it("rejects an empty option value", () => {
+    expect(() => parseArgs(["review", "--repo="])).toThrow(/non-empty value/);
+  });
+
+  it("rejects unknown options rather than ignoring them", () => {
+    expect(() => parseArgs(["review", "--repo", "/work/sample", "--depth", "2"])).toThrow(
+      /Unknown option: --depth/,
+    );
+  });
+
+  it("rejects stray positional arguments", () => {
+    expect(() => parseArgs(["review", "/work/sample"])).toThrow(/Unexpected argument/);
+  });
+
+  it("rejects an unknown command and a missing command", () => {
+    expect(() => parseArgs(["inspect", "--repo", "/work/sample"])).toThrow(
+      /Unknown command: inspect/,
+    );
+    expect(() => parseArgs([])).toThrow(/No command given/);
+  });
+
+  it("requires --repo", () => {
+    expect(() => parseArgs(["review", "--base-ref", "main"])).toThrow(
+      /Missing required option --repo/,
+    );
+  });
+
+  it("throws UsageError, which the CLI reports without a stack trace", () => {
+    expect(() => parseArgs(["review"])).toThrow(UsageError);
+  });
+
+  it("returns help for --help anywhere in the command line", () => {
+    expect(parseArgs(["--help"]).command).toBe("help");
+    expect(parseArgs(["review", "--repo", "/work/sample", "-h"]).command).toBe("help");
+  });
+});
+
+describe("--format contract", () => {
+  it("accepts the implemented format", () => {
+    expect(parseReview(["review", "--repo", "/r", "--format", "markdown"]).format).toBe(
+      "markdown",
+    );
+  });
+
+  it("rejects an unknown format value", () => {
+    expect(() => parseArgs(["review", "--repo", "/r", "--format", "xml"])).toThrow(
+      /Unsupported --format value: xml/,
+    );
+  });
+
+  it("rejects json loudly instead of silently writing markdown", () => {
+    expect(() => parseArgs(["review", "--repo", "/r", "--format", "json"])).toThrow(
+      /not implemented/,
+    );
+  });
+});
+
+describe("USAGE", () => {
+  it("documents the real output file, the exit codes and the CLI-only capability", () => {
+    expect(USAGE).toContain(OUTPUT_FILE);
+    expect(USAGE).toContain("--base-ref");
+    expect(USAGE).toMatch(/Exit codes/);
+    expect(USAGE).toMatch(/not exposed over MCP/);
+  });
+});

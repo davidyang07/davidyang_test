@@ -47,31 +47,82 @@ npm test
 
 ## CLI
 
+The CLI is the full-capability interface: it inspects the repository and, when
+the developer explicitly asks, runs validation commands.
+
 ```bash
-npm run inspector -- review --repo ./path/to/repo --format markdown
+npm run inspector -- review --repo "./path/to/my repo"
+npm run inspector -- review --repo ./path/to/repo --base-ref origin/main
 npm run inspector -- review --repo ./path/to/repo --validate "npm test"
+npm run inspector -- --help
 ```
 
-The report is written to `review-report.md`.
+The report is written to `review-report.md` in the current working directory.
+
+| Option | Meaning |
+|---|---|
+| `--repo <path>` | Repository to inspect. Required. Quote paths containing spaces. |
+| `--base-ref <ref>` | Ref to diff `HEAD` against. Default `main`. |
+| `--format <markdown\|json>` | See "the `--format` contract" below. |
+| `--validate <command>` | Command to run in the repository. Repeatable. |
+| `-h`, `--help` | Usage. |
+
+Both `--flag value` and `--flag=value` are accepted. Unknown commands, unknown
+options and missing option values are usage errors — they never fall through to
+a partial run.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Report written. |
+| `1` | Usage error, or the inspection failed. |
+| `2` | Reserved: report written but a validation command failed. Not emitted yet. |
+
+### The `--format` contract
+
+`--format` is accepted by the CLI and declared on `ReviewRequest`, but
+`core.reviewRepository()` returns Markdown and nothing else — there is no JSON
+render path. Rather than write Markdown into a file the caller asked to be JSON,
+`--format json` fails with an explicit error. `--format markdown` is the default
+and the only implemented value.
 
 ## MCP
 
-Start the stdio server with:
+The MCP server is a **read-only subset** of the same core, for AI clients.
 
 ```bash
-npm run mcp-server
+npm run mcp-server -- /path/to/repo     # or set INSPECTOR_REPO_ROOT
 ```
 
-It exposes a `review_repository` tool. Inspect the implementation to determine
-its current input contract and whether it is suitable for the production model
-you propose.
+The repository root is chosen by the person starting the server (argument, then
+`INSPECTOR_REPO_ROOT`, then the working directory), and the server refuses to
+start if it is not a directory.
+
+It exposes one tool, `review_repository`, taking an optional `repoPath`
+(confined to the pinned root) and an optional `baseRef`. The input schema is
+closed (`additionalProperties: false`), so a request carrying an execution
+parameter such as `validationCommands` is rejected with a validation error
+rather than silently ignored.
+
+**The MCP interface cannot execute commands.** Validation is a CLI-only
+capability: a developer typing `--validate "npm test"` has authorised it and
+could have run the command in the same shell anyway, whereas an MCP tool call is
+issued by a model whose context may contain text from the very repository being
+inspected. Granting shell execution there would turn "an AI reads a repo" into
+"an AI runs code from that repo". See `SUBMISSION.md` for the full reasoning.
+
+Per-request failures (a path outside the root, a bad ref, a missing directory)
+are returned as MCP tool errors, so the long-lived stdio server survives them.
 
 ## Project layout
 
 ```text
 src/core.ts         shared review orchestration
 src/cli.ts          command-line adapter
-src/mcp-server.ts   MCP adapter
+src/cli-args.ts     CLI argument contract (flags, usage text, exit codes)
+src/mcp-server.ts   MCP stdio wiring
+src/mcp-tool.ts     MCP tool contract (input schema, path confinement, handler)
 src/git.ts          Git inspection
 src/validation.ts   validation execution
 src/report.ts       Markdown report generation

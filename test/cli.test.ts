@@ -6,7 +6,7 @@
  * value.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,5 +181,56 @@ describe("exit-code contract", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/does not take a value/);
+  }, 60_000);
+});
+
+describe("--out is validated before any work is done", () => {
+  /**
+   * Validations can take minutes. Discovering an unusable --out only after they
+   * finish throws that work away and reports a write error in place of their
+   * result — and with --fail-on-validation it masks the exit code too.
+   */
+  it("rejects a missing output directory without running validations", () => {
+    const repository = newRepository();
+    const workspace = temporaryDirectory("inspector-out-");
+    const marker = join(workspace, "validation-ran.txt");
+
+    const result = runCli(
+      workspace,
+      "review",
+      "--repo",
+      repository,
+      "--out",
+      "no/such/dir/report.md",
+      "--validate",
+      `node -e "require('fs').writeFileSync(process.argv[1],'ran')" ${JSON.stringify(marker)}`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/directory does not exist/);
+    // The point of the fix: the expensive step never started.
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
+
+  it("rejects an --out that is a directory", () => {
+    const repository = newRepository();
+    const workspace = temporaryDirectory("inspector-out-");
+    mkdirSync(join(workspace, "adir"));
+
+    const result = runCli(workspace, "review", "--repo", repository, "--out", "adir");
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/points at a directory/);
+  }, 60_000);
+
+  it("still writes to a valid path in an existing directory", () => {
+    const repository = newRepository();
+    const workspace = temporaryDirectory("inspector-out-");
+    mkdirSync(join(workspace, "reports"));
+
+    const result = runCli(workspace, "review", "--repo", repository, "--out", "reports/r.md");
+
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(workspace, "reports", "r.md"), "utf8")).toContain("# Review report");
   }, 60_000);
 });

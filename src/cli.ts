@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import {
   DEFAULT_OUTPUT_FILE,
   EXIT_OK,
@@ -32,6 +32,41 @@ function describeError(error: unknown): string {
     : error.message;
 }
 
+/**
+ * Rejects an output path that cannot be written, before any work is done.
+ *
+ * Only the cheap, certain cases: the parent directory must exist and be a
+ * directory, and the target itself must not be one. Anything subtler (a race,
+ * a permission change) still surfaces from the write itself.
+ */
+function assertWritableOutput(outputPath: string): void {
+  const parent = dirname(outputPath);
+  let parentStats;
+  try {
+    parentStats = statSync(parent);
+  } catch {
+    throw new UsageError(
+      `Cannot write the report: directory does not exist: ${parent}. ` +
+        "Create it first, or choose another --out path.",
+    );
+  }
+  if (!parentStats.isDirectory()) {
+    throw new UsageError(`Cannot write the report: not a directory: ${parent}.`);
+  }
+
+  try {
+    if (statSync(outputPath).isDirectory()) {
+      throw new UsageError(
+        `Cannot write the report: --out points at a directory: ${outputPath}. ` +
+          "Give a file path.",
+      );
+    }
+  } catch (error) {
+    // Not existing yet is the normal case; only a real directory is an error.
+    if (error instanceof UsageError) throw error;
+  }
+}
+
 async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2));
 
@@ -39,6 +74,12 @@ async function main(): Promise<number> {
     console.log(USAGE);
     return EXIT_OK;
   }
+
+  // Checked before the review, not after: validations can take minutes, and
+  // discovering an unusable --out only once they have finished throws that work
+  // away and reports a write error in place of their result.
+  const outputPath = resolve(process.cwd(), args.outputPath ?? DEFAULT_OUTPUT_FILE[args.format]);
+  assertWritableOutput(outputPath);
 
   // Path and repository validation belong to git.ts, which already reports a
   // missing directory, a non-directory and a non-repository distinctly.
@@ -53,7 +94,6 @@ async function main(): Promise<number> {
   );
 
   const report = args.format === "json" ? renderJson(result) : renderMarkdown(result);
-  const outputPath = resolve(process.cwd(), args.outputPath ?? DEFAULT_OUTPUT_FILE[args.format]);
   writeFileSync(outputPath, report, "utf8");
 
   const failed = result.validationResults.filter((item) => item.status === "failed").length;

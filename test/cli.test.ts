@@ -126,3 +126,60 @@ describe("inspector CLI", () => {
     expect(result.stderr).toMatch(/Unknown option: --vaildate/);
   }, 60_000);
 });
+
+describe("exit-code contract", () => {
+  it("exits 2 with --fail-on-validation when a validation failed", () => {
+    const repository = newRepository();
+    const workspace = temporaryDirectory("inspector-out-");
+
+    const result = runCli(
+      workspace,
+      "review",
+      "--repo",
+      repository,
+      "--fail-on-validation",
+      "--validate",
+      "exit 3",
+    );
+
+    expect(result.status).toBe(2);
+    // The report is still written: the inspection succeeded, only the check failed.
+    expect(readFileSync(join(workspace, "review-report.md"), "utf8")).toContain("FAILED");
+  }, 60_000);
+
+  it("exits 0 with --fail-on-validation when every validation passed", () => {
+    const repository = newRepository();
+    const workspace = temporaryDirectory("inspector-out-");
+
+    const result = runCli(
+      workspace,
+      "review",
+      "--repo",
+      repository,
+      "--fail-on-validation",
+      "--validate",
+      "exit 0",
+    );
+
+    expect(result.status).toBe(0);
+  }, 60_000);
+
+  it("keeps 1 for an inspection failure even with --fail-on-validation", () => {
+    const workspace = temporaryDirectory("inspector-out-");
+
+    const result = runCli(workspace, "review", "--repo", workspace, "--fail-on-validation");
+
+    // 1 and 2 stay distinct: "the inspector broke" is not "your tests are red".
+    expect(result.status).toBe(1);
+  }, 60_000);
+
+  it("rejects a value on the boolean flag", () => {
+    const repository = newRepository();
+    const workspace = temporaryDirectory("inspector-out-");
+
+    const result = runCli(workspace, "review", "--repo", repository, "--fail-on-validation=yes");
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/does not take a value/);
+  }, 60_000);
+});

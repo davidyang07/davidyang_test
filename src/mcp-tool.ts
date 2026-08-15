@@ -5,10 +5,12 @@
  * schema, the trust-boundary checks, and the handler can be tested without
  * standing up a stdio server.
  */
+import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { reviewRepository } from "./core.js";
+import { discoverRepositoryRoot } from "./git.js";
 import { renderMarkdown } from "./report.js";
 
 export const REVIEW_TOOL_NAME = "review_repository";
@@ -19,9 +21,12 @@ export const REVIEW_TOOL_NAME = "review_repository";
  */
 export const MAX_LISTED_FILES = 200;
 
+/** Byte ceiling for the file list, since long paths make a count meaningless. */
+export const MAX_LISTED_BYTES = 32 * 1024;
+
 export const REVIEW_TOOL_TITLE = "Review Git repository";
 
-export const REVIEW_TOOL_DESCRIPTION = `Inspect a Git repository and return a Markdown review report listing the files changed between a base ref and HEAD.
+export const REVIEW_TOOL_DESCRIPTION = `Inspect a Git repository and return a Markdown review report listing the files that differ from the base ref: committed changes, uncommitted working-tree changes, and untracked files. Results therefore reflect the working tree at the time of the call, not a commit alone.
 
 Read-only. This tool cannot execute commands: it runs no build, test, lint, or other validation, and it accepts no command input of any kind. Requests to run commands cannot be satisfied here — a human must run them from the Repository Inspector CLI (--validate).
 
@@ -45,6 +50,7 @@ export const reviewRepositoryInputSchema = z
     repoPath: z
       .string()
       .min(1)
+      .max(4096)
       .optional()
       .describe(
         "Repository to inspect, relative to the server's pinned root. Omit for the root itself. Paths that resolve outside the root are rejected.",
@@ -52,8 +58,11 @@ export const reviewRepositoryInputSchema = z
     baseRef: z
       .string()
       .min(1)
+      .max(255)
       .optional()
-      .describe("Git ref to diff HEAD against. Defaults to main."),
+      .describe(
+        "Git ref to compare against. Defaults to origin/HEAD, then main, then master.",
+      ),
   })
   .strict();
 
@@ -67,26 +76,68 @@ export class RepoPathError extends Error {
 }
 
 /**
+ * Canonical form of a path, so confinement compares real locations rather than
+ * two spellings of one. Falls back to a lexical resolve for paths that do not
+ * exist yet — those fail later, in git, with a better message.
+ */
+function canonical(path: string): string {
+  try {
+    return realpathSync.native(resolve(path));
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** True when `target` is `rootPath` or lies beneath it. */
+function isInside(rootPath: string, target: string): boolean {
+  if (target === rootPath) return true;
+  const rel = relative(rootPath, target);
+  // A leading ".." segment, or an absolute result (a different Windows drive),
+  // means the path is outside.
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
  * Confines a client-supplied path to the root the operator pinned at startup.
  *
  * An MCP client is driven by a model whose context can include text from the
  * repository being inspected, so the path is treated as untrusted input rather
- * than as an operator decision.
+ * than as an operator decision. Canonicalising both sides is what stops a
+ * symlink or junction inside the root from pointing out of it.
  */
 export function resolveRepoPath(root: string, requested?: string): string {
-  const rootPath = resolve(root);
+  const rootPath = canonical(root);
   if (requested === undefined) return rootPath;
 
-  const target = isAbsolute(requested) ? resolve(requested) : resolve(rootPath, requested);
-  const rel = relative(rootPath, target);
-  // `rel` is "" for the root itself; a leading ".." segment or an absolute
-  // result (different drive on Windows) means the path escaped.
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+  const target = canonical(isAbsolute(requested) ? requested : resolve(rootPath, requested));
+  if (!isInside(rootPath, target)) {
     throw new RepoPathError(
       `repoPath must stay inside the server's repository root (${rootPath}); got ${requested}.`,
     );
   }
   return target;
+}
+
+/**
+ * Re-checks confinement against the repository git actually discovered.
+ *
+ * Checking the requested path is not enough: git searches upward for a working
+ * tree, so pinning a subdirectory of a repository and asking for it resolves to
+ * the whole parent repository. That passed the lexical check and then reported
+ * the parent's files — a confinement bypass requiring no hostile input at all.
+ */
+export function assertDiscoveredRootAllowed(root: string, discoveredRoot: string): void {
+  const rootPath = canonical(root);
+  if (!isInside(rootPath, canonical(discoveredRoot))) {
+    // The discovered path is deliberately not named: it is outside what this
+    // client is allowed to know about, and naming it would leak the very
+    // location the check exists to withhold.
+    throw new RepoPathError(
+      "Refusing to inspect: the requested path resolves to a Git working tree outside the " +
+        `server's repository root (${rootPath}). Pin the server at a repository root rather ` +
+        "than a subdirectory of one.",
+    );
+  }
 }
 
 function toErrorResult(error: unknown): CallToolResult {
@@ -103,7 +154,11 @@ function toErrorResult(error: unknown): CallToolResult {
 export function createReviewRepositoryHandler(root: string) {
   return async (input: ReviewRepositoryInput): Promise<CallToolResult> => {
     try {
-      const repositoryPath = resolveRepoPath(root, input.repoPath);
+      const requestedPath = resolveRepoPath(root, input.repoPath);
+      // Resolve the repository first and re-check it, so an out-of-bounds
+      // repository is refused before any inspection command runs against it.
+      const repositoryPath = discoverRepositoryRoot(requestedPath);
+      assertDiscoveredRootAllowed(root, repositoryPath);
       // Same core, same result type as the CLI — this adapter renders, it does
       // not re-implement review logic. No validation commands are passed, and
       // `allowValidation: false` means core would reject them if they were.
@@ -113,7 +168,13 @@ export function createReviewRepositoryHandler(root: string) {
       );
       return {
         content: [
-          { type: "text", text: renderMarkdown(result, { maxListedFiles: MAX_LISTED_FILES }) },
+          {
+            type: "text",
+            text: renderMarkdown(result, {
+              maxListedFiles: MAX_LISTED_FILES,
+              maxListedBytes: MAX_LISTED_BYTES,
+            }),
+          },
         ],
       };
     } catch (error) {

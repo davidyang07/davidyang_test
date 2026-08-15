@@ -36,13 +36,47 @@ function createCapture(limit: number) {
       dropped += chunk.length - slice.length;
     },
     text(): string {
-      const text = Buffer.concat(chunks).toString("utf8");
+      const buffer = Buffer.concat(chunks);
+      // Cutting at a byte limit can land inside a multi-byte character, which
+      // would decode to U+FFFD — a corruption introduced by truncation rather
+      // than present in the command's output. Drop the incomplete tail instead.
+      const complete = buffer.subarray(0, completeUtf8Length(buffer));
+      const text = complete.toString("utf8");
       if (dropped === 0) {
         return text;
       }
       return `${text}\n[output truncated: kept ${kept} bytes, dropped ${dropped} bytes]`;
     },
   };
+}
+
+/**
+ * Length of the longest prefix of `buffer` containing only whole UTF-8
+ * sequences.
+ *
+ * Only a trailing *incomplete* sequence is removed: bytes that were already
+ * invalid in the command's own output are left alone, so this cannot hide a
+ * problem that genuinely exists upstream.
+ */
+function completeUtf8Length(buffer: Buffer): number {
+  // A sequence is at most 4 bytes, so the truncation point is within 3 of the end.
+  for (let back = 1; back <= 3 && back <= buffer.length; back++) {
+    const index = buffer.length - back;
+    const byte = buffer[index];
+    if ((byte & 0b1100_0000) === 0b1000_0000) {
+      continue; // continuation byte; keep walking back to the lead byte
+    }
+    const expected =
+      (byte & 0b1000_0000) === 0 ? 1
+      : (byte & 0b1110_0000) === 0b1100_0000 ? 2
+      : (byte & 0b1111_0000) === 0b1110_0000 ? 3
+      : (byte & 0b1111_1000) === 0b1111_0000 ? 4
+      : 0;
+    // 0 means an invalid lead byte, which was already broken; leave it in place.
+    if (expected === 0) return buffer.length;
+    return back === expected ? buffer.length : index;
+  }
+  return buffer.length;
 }
 
 /**
@@ -68,6 +102,22 @@ function killTree(child: ChildProcess) {
     // Group is already gone (ESRCH); kill the shell directly in case it is not.
     child.kill("SIGKILL");
   }
+}
+
+/**
+ * Detaches the inspector from a child it is finished with.
+ *
+ * Destroying the streams matters more than it looks: after a timeout the pipes
+ * can still be held open by a process that escaped the kill, and a live pipe
+ * handle keeps the process running long after the result has been reported.
+ */
+function releaseChild(child: ChildProcess): void {
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.removeAllListeners();
+    stream?.destroy();
+  }
+  child.removeAllListeners();
+  child.unref();
 }
 
 function section(name: string, body: string): string {
@@ -129,6 +179,12 @@ export function runValidation(
       settled = true;
       clearTimeout(timer);
       clearTimeout(graceTimer);
+      // Release the child's handles. Settling the promise is not enough: a
+      // descendant that escaped the process group still holds the inherited
+      // pipes open, and those are live handles that keep Node's event loop
+      // alive — the CLI would write its report and then sit there until the
+      // stray process died on its own.
+      releaseChild(child);
       resolve({
         command,
         status,

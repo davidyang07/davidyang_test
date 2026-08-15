@@ -67,6 +67,7 @@ The report is written to `review-report.md` (or `review-report.json` with
 | `--format <markdown\|json>` | Report format. Default `markdown`. Both are real renderings of the same result. |
 | `--out <path>` | Where to write the report. Defaults per format. |
 | `--validate <command>` | Command to run in the repository. Repeatable. |
+| `--fail-on-validation` | Exit 2 if a validation command failed. Off by default. |
 | `-h`, `--help` | Usage. |
 
 Both `--flag value` and `--flag=value` are accepted. Unknown commands, unknown
@@ -79,12 +80,27 @@ Exit codes:
 |---|---|
 | `0` | The inspection completed and the report was written. |
 | `1` | Usage error, or the inspection itself failed. |
+| `2` | Only with `--fail-on-validation`: report written, but a validation failed. |
 
-A validation command reporting `FAILED` does **not** change the exit code. The
-inspector was asked to report what happened and did so; conflating that with
-"the inspector broke" would make the exit status depend on which commands the
-caller happened to pass. Scripts that need to gate on validation outcomes read
-`--format json`, where every result carries its own `status`.
+By default a validation reporting `FAILED` does **not** change the exit code —
+the inspector was asked to report what happened and did so, the same way
+`git diff` reports differences with status 0 unless you ask for `--exit-code`.
+Pass `--fail-on-validation` to gate CI on it. Code `2` is distinct from `1` so
+"your tests are red" is never confused with "the inspector broke".
+
+## Security properties
+
+- **MCP cannot execute commands.** Validation requires the `allowValidation`
+  capability, which only the CLI holds; core rejects the request otherwise.
+- **Inspection cannot execute commands either.** Several git settings name a
+  program for git to run (`core.fsmonitor` is executed by `git status`) and can
+  come from the *inspected* repository's own config, so every git invocation
+  forces them off and scrubs repository-selecting `GIT_*` environment variables.
+- **MCP paths are confined** to the operator-pinned root, canonicalised, and
+  re-checked against the working tree git actually discovers — git searches
+  upward, so checking the requested path alone is not enough.
+- **Output is bounded** by item count *and* bytes, and validation output cannot
+  break out of its Markdown fence.
 
 ## MCP
 

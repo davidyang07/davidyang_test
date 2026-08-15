@@ -5,6 +5,7 @@ import {
   DEFAULT_OUTPUT_FILE,
   EXIT_OK,
   EXIT_USAGE_OR_FATAL,
+  EXIT_VALIDATION_FAILED,
   USAGE,
   UsageError,
   parseArgs,
@@ -58,7 +59,10 @@ async function main(): Promise<number> {
   const failed = result.validationResults.filter((item) => item.status === "failed").length;
   const summary = `${result.changedFiles.length} changed file(s), ${result.validationResults.length} validation(s), ${failed} failed`;
   console.log(`Review report written to ${outputPath} — ${summary}`);
-  return EXIT_OK;
+
+  // The inspection itself succeeded either way; only the caller decides whether
+  // a failed validation should also fail the command.
+  return args.failOnValidation && failed > 0 ? EXIT_VALIDATION_FAILED : EXIT_OK;
 }
 
 main()

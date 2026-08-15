@@ -16,15 +16,20 @@ export const DEFAULT_OUTPUT_FILE: Record<OutputFormat, string> = {
 /**
  * Exit codes are part of the CLI contract.
  *
- * A failing validation command is a *result*, not an inspector failure: the
- * tool was asked to report what happened and did so. Reporting it through the
- * exit code as well would conflate "the inspector broke" with "your tests are
- * red", and would make the exit status depend on which commands the caller
- * happened to pass. Scripts that need to gate on validation outcomes read
- * `--format json`, where each result carries its own status.
+ * By default a failing validation command is a *result*, not an inspector
+ * failure: the tool was asked to report what happened and did so. `git diff`
+ * behaves the same way — differences are reported with status 0 unless you ask
+ * for `--exit-code`.
+ *
+ * But a caller who passed `--validate` did express intent to run a check, and
+ * making them parse a report to discover the outcome is fragile. So the gate is
+ * available explicitly: `--fail-on-validation` exits 2 when the inspection
+ * succeeded but a validation failed. 2 is distinct from 1 so "your tests are
+ * red" is never confused with "the inspector broke".
  */
 export const EXIT_OK = 0;
 export const EXIT_USAGE_OR_FATAL = 1;
+export const EXIT_VALIDATION_FAILED = 2;
 
 export type ParsedArgs =
   | { command: "help" }
@@ -35,6 +40,7 @@ export type ParsedArgs =
       format: OutputFormat;
       outputPath?: string;
       validations: string[];
+      failOnValidation: boolean;
     };
 
 /** A problem with what the user typed. Reported without a stack trace. */
@@ -64,6 +70,8 @@ Options:
   --out <path>              Where to write the report. Defaults to
                             ${DEFAULT_OUTPUT_FILE.markdown} or ${DEFAULT_OUTPUT_FILE.json}
                             in the current directory, depending on --format.
+  --fail-on-validation      Exit 2 if the inspection succeeded but a validation
+                            command failed. Off by default.
   --validate <command>      Shell command to run inside the repository after
                             inspection. Repeatable. Runs with the privileges of
                             the invoking shell, so it is a CLI-only capability
@@ -74,11 +82,14 @@ Both "--flag value" and "--flag=value" are accepted.
 
 Exit codes:
   0  The inspection completed and the report was written. A validation command
-     reporting FAILED does not change this — read the report, or --format json,
-     for validation outcomes.
-  1  Usage error, or the inspection itself failed.`;
+     reporting FAILED does not change this unless --fail-on-validation is given.
+  1  Usage error, or the inspection itself failed.
+  2  Only with --fail-on-validation: the report was written, but a validation
+     command failed.`;
 
 const VALUE_FLAGS = new Set(["--repo", "--base-ref", "--format", "--out", "--validate"]);
+/** Flags that take no value. */
+const BOOLEAN_FLAGS = new Set(["--fail-on-validation"]);
 
 function splitToken(token: string): { flag: string; inlineValue?: string } {
   const equals = token.indexOf("=");
@@ -104,6 +115,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let baseRef: string | undefined;
   let format: OutputFormat = "markdown";
   let outputPath: string | undefined;
+  let failOnValidation = false;
   const validations: string[] = [];
 
   for (let index = 1; index < argv.length; index++) {
@@ -119,6 +131,13 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
 
     const { flag, inlineValue } = splitToken(token);
+    if (BOOLEAN_FLAGS.has(flag)) {
+      if (inlineValue !== undefined) {
+        throw new UsageError(`Option ${flag} does not take a value.`);
+      }
+      failOnValidation = true;
+      continue;
+    }
     if (!VALUE_FLAGS.has(flag)) {
       throw new UsageError(`Unknown option: ${flag}. Run "inspector --help".`);
     }
@@ -127,7 +146,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     if (value === undefined) {
       const next = argv[index + 1];
       if (next === undefined || next.startsWith("--")) {
-        throw new UsageError(`Option ${flag} requires a value, e.g. ${flag} <value>.`);
+        throw new UsageError(
+          `Option ${flag} requires a value, e.g. ${flag} <value>. ` +
+            `For a value that itself begins with "-", use ${flag}=<value>.`,
+        );
       }
       value = next;
       index++;
@@ -161,7 +183,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
     throw new UsageError('Missing required option --repo <path>. Run "inspector --help".');
   }
 
-  return { command: "review", repositoryPath, baseRef, format, outputPath, validations };
+  return {
+    command: "review",
+    repositoryPath,
+    baseRef,
+    format,
+    outputPath,
+    validations,
+    failOnValidation,
+  };
 }
 
 function parseFormat(value: string): OutputFormat {

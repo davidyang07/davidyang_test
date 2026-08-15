@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import type { ChangedFile, ChangedFileStatus } from "./types.js";
 
 export type GitErrorCode =
@@ -28,18 +28,85 @@ type GitResult =
   | { ok: true; stdout: string }
   | { ok: false; stderr: string };
 
+/** Wall-clock budget for a single git command. */
+const GIT_TIMEOUT_MS = 60_000;
+
+/**
+ * Config forced off for every invocation.
+ *
+ * Inspection is advertised as read-only, but several git settings name a
+ * program for git to run, and they can come from the inspected repository's own
+ * `.git/config` rather than from the operator. `core.fsmonitor` is the sharp
+ * one: a non-boolean value is a hook command that `git status` executes, which
+ * would let merely *looking* at a repository run code from it — over MCP, at the
+ * request of a model. The rest are the same hazard through diff machinery.
+ */
+const HARDENED_CONFIG = [
+  "core.fsmonitor=false",
+  "core.hooksPath=/dev/null",
+  "diff.external=",
+  "protocol.ext.allow=never",
+  "uploadpack.packObjectsHook=",
+];
+
+/**
+ * Environment variables that re-point git at another repository, or name a
+ * program for it to run. Removed so a repository selected by path is the
+ * repository actually inspected, whatever the parent process was started with.
+ */
+const SCRUBBED_ENV = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_CONFIG",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_COUNT",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_ASKPASS",
+  "GIT_EDITOR",
+  "GIT_PAGER",
+];
+
+function hardenedEnvironment(): NodeJS.ProcessEnv {
+  const environment = { ...process.env };
+  for (const name of SCRUBBED_ENV) {
+    delete environment[name];
+  }
+  // Never prompt: a credential or askpass prompt would hang a server that has
+  // no terminal attached.
+  environment.GIT_TERMINAL_PROMPT = "0";
+  return environment;
+}
+
 /**
  * Runs git with an argument vector — never a shell string — so repository
  * paths and refs cannot be reinterpreted as shell syntax.
+ *
+ * Every invocation is hardened the same way, so no call site can forget.
  */
 function runGit(cwd: string, args: string[]): GitResult {
+  const configuration = HARDENED_CONFIG.flatMap((setting) => ["-c", setting]);
   try {
-    const stdout = execFileSync("git", ["--no-optional-locks", ...args], {
-      cwd,
-      encoding: "utf8",
-      maxBuffer: MAX_GIT_OUTPUT_BYTES,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const stdout = execFileSync(
+      "git",
+      ["--no-pager", "--no-optional-locks", ...configuration, ...args],
+      {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: MAX_GIT_OUTPUT_BYTES,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: GIT_TIMEOUT_MS,
+        env: hardenedEnvironment(),
+      },
+    );
     return { ok: true, stdout };
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: string };
@@ -57,6 +124,10 @@ function runGit(cwd: string, args: string[]): GitResult {
  * are relative to the current directory) match `git diff` paths (which are
  * always relative to the root).
  */
+export function discoverRepositoryRoot(repositoryPath: string): string {
+  return repositoryRoot(repositoryPath);
+}
+
 function repositoryRoot(repositoryPath: string): string {
   if (!existsSync(repositoryPath)) {
     throw new GitError("not-a-repository", `Repository path does not exist: ${repositoryPath}`);
@@ -78,7 +149,10 @@ function repositoryRoot(repositoryPath: string): string {
     // A bare repository has no working tree to inspect.
     throw new GitError("not-a-repository", `Not a Git working tree: ${repositoryPath}`);
   }
-  return root;
+  // Canonicalised so callers comparing this against a confinement root are
+  // comparing real paths, not two spellings of one (symlink, junction, 8.3
+  // short name, differing case).
+  return realpathSync.native(root);
 }
 
 function commitExists(root: string, ref: string): boolean {
@@ -144,15 +218,30 @@ export function inspectChanges(repositoryPath: string, baseRef?: string): GitIns
   const base = resolveBaseRefFromRoot(root, baseRef);
 
   const files = new Map<string, ChangedFile>();
-  // Committed changes describe the branch as a whole, so they win over the
-  // working-tree view of the same path; the working tree only contributes
-  // paths the committed diff does not already mention.
-  for (const file of base === null ? [] : committedChanges(root, base)) {
+  // One net comparison, not two snapshots merged. Composing a committed diff
+  // with a working-tree status cannot express cancellation: a file added in a
+  // commit and then deleted on disk appeared in both views and was reported as
+  // "added" even though it no longer existed. Diffing the merge base directly
+  // against the working tree asks git the question we actually mean — what is
+  // different now, compared to where this branch started.
+  for (const file of base === null ? [] : netChanges(root, base)) {
     files.set(file.path, file);
   }
-  for (const file of workingTreeChanges(root)) {
-    if (!files.has(file.path)) {
+  // `git diff` never lists untracked files, so they are collected separately.
+  // With no base ref there is nothing to diff against, and the working-tree
+  // status is the whole answer.
+  for (const file of base === null ? workingTreeChanges(root) : untrackedFiles(root)) {
+    const existing = files.get(file.path);
+    if (existing === undefined) {
       files.set(file.path, file);
+      continue;
+    }
+    // The path is deleted from the index but present on disk as an untracked
+    // file — it was removed and recreated. Reporting "deleted" would be plainly
+    // wrong (the file is there), so relative to the base this is a change to a
+    // path that already existed: a modification.
+    if (existing.status === "deleted" && file.status === "untracked") {
+      files.set(file.path, { path: file.path, status: "modified" });
     }
   }
 
@@ -162,20 +251,45 @@ export function inspectChanges(repositoryPath: string, baseRef?: string): GitIns
   return { root, baseRef: base, changedFiles };
 }
 
-/** Changes between the merge base of `base` and HEAD, and HEAD. */
-function committedChanges(root: string, base: string): ChangedFile[] {
+/**
+ * Where this branch diverged from the base, so changes already present on the
+ * base are not attributed to it. Falls back to the base itself for unrelated
+ * histories, which have no common ancestor.
+ */
+function mergeBase(root: string, base: string): string {
+  const result = runGit(root, ["merge-base", base, "HEAD"]);
+  const resolved = result.ok ? result.stdout.trim() : "";
+  return resolved === "" ? base : resolved;
+}
+
+/** Net difference between the merge base and the current working tree. */
+function netChanges(root: string, base: string): ChangedFile[] {
   const result = runGit(root, [
     "diff",
     "--name-status",
     "--find-renames",
+    "--no-ext-diff", // never run a configured external diff driver
+    "--no-textconv", // nor a configured textconv filter
     "-z",
-    `${base}...HEAD`,
+    mergeBase(root, base),
     "--", // no path filter; also stops git treating the revision as a file name
   ]);
   if (!result.ok) {
     throw new GitError("git-failed", `Could not diff ${base}...HEAD: ${result.stderr}`);
   }
   return parseNameStatus(result.stdout);
+}
+
+/** Files git is not tracking and has not been told to ignore. */
+function untrackedFiles(root: string): ChangedFile[] {
+  const result = runGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  if (!result.ok) {
+    throw new GitError("git-failed", `Could not list untracked files: ${result.stderr}`);
+  }
+  return result.stdout
+    .split("\0")
+    .filter((path) => path !== "")
+    .map((path) => ({ path, status: "untracked" as const }));
 }
 
 /**

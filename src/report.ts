@@ -7,8 +7,18 @@ import type { ChangedFile, ReviewResult } from "./types.js";
  */
 export const DEFAULT_MAX_LISTED_FILES = 500;
 
+/**
+ * Byte ceiling for the rendered file list.
+ *
+ * A file *count* is not a size bound: paths have no length limit, and renames
+ * render two of them, so a few hundred entries can still be megabytes. The
+ * budget is what actually makes the claim "MCP output is bounded" true.
+ */
+export const DEFAULT_MAX_LISTED_BYTES = 256 * 1024;
+
 export type MarkdownOptions = {
   maxListedFiles?: number;
+  maxListedBytes?: number;
 };
 
 /**
@@ -21,7 +31,11 @@ export type MarkdownOptions = {
  * stays readable and two different paths never render identically.
  */
 function escapeControlCharacters(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]/g, (character) => {
+  // C0/DEL, plus the bidirectional formatting characters. Those do not alter
+  // Markdown structure, but they reorder how a path is *displayed*, so a file
+  // could be made to read as a different name than the one actually reported.
+  const unsafe = /[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  return text.replace(unsafe, (character) => {
     switch (character) {
       case "\n":
         return "\\n";
@@ -29,8 +43,12 @@ function escapeControlCharacters(text: string): string {
         return "\\r";
       case "\t":
         return "\\t";
-      default:
-        return `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`;
+      default: {
+        const code = character.charCodeAt(0);
+        return code <= 0xff
+          ? `\\x${code.toString(16).padStart(2, "0")}`
+          : `\\u${code.toString(16).padStart(4, "0")}`;
+      }
     }
   });
 }
@@ -79,14 +97,28 @@ function describeChangedFile(file: ChangedFile): string {
   return `${inlineCode(file.path)} (${file.status})`;
 }
 
-function changedFilesSection(files: ChangedFile[], limit: number): string[] {
+function changedFilesSection(files: ChangedFile[], limit: number, byteBudget: number): string[] {
   if (files.length === 0) {
     return ["_No changed files._"];
   }
 
-  const lines = files.slice(0, limit).map((file) => `- ${describeChangedFile(file)}`);
-  if (files.length > limit) {
-    lines.push(`- _… ${files.length - limit} more files not listed (${files.length} total)._`);
+  const lines: string[] = [];
+  let bytes = 0;
+  // Truncation only ever happens between whole list items, so the output is
+  // always valid Markdown and never a half-rendered path.
+  for (const file of files.slice(0, limit)) {
+    const line = `- ${describeChangedFile(file)}`;
+    const size = Buffer.byteLength(line, "utf8") + 1;
+    if (bytes + size > byteBudget) {
+      break;
+    }
+    lines.push(line);
+    bytes += size;
+  }
+
+  const omitted = files.length - lines.length;
+  if (omitted > 0) {
+    lines.push(`- _… ${omitted} more files not listed (${files.length} total)._`);
   }
   return lines;
 }
@@ -111,6 +143,7 @@ function validationSection(result: ReviewResult): string[] {
  */
 export function renderMarkdown(result: ReviewResult, options: MarkdownOptions = {}): string {
   const limit = options.maxListedFiles ?? DEFAULT_MAX_LISTED_FILES;
+  const byteBudget = options.maxListedBytes ?? DEFAULT_MAX_LISTED_BYTES;
   const failed = result.validationResults.filter((item) => item.status === "failed").length;
 
   const lines = [
@@ -127,7 +160,7 @@ export function renderMarkdown(result: ReviewResult, options: MarkdownOptions = 
     "",
     "## Changed files",
     "",
-    ...changedFilesSection(result.changedFiles, limit),
+    ...changedFilesSection(result.changedFiles, limit, byteBudget),
     "",
     "## Validation",
     "",

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MAX_LISTED_FILES, fencedBlock, renderJson, renderMarkdown } from "../src/report.js";
+import {
+  DEFAULT_MAX_LISTED_BYTES,
+  DEFAULT_MAX_LISTED_FILES,
+  fencedBlock,
+  renderJson,
+  renderMarkdown,
+} from "../src/report.js";
 import type { ReviewResult } from "../src/types.js";
 
 function result(overrides: Partial<ReviewResult> = {}): ReviewResult {
@@ -232,5 +238,71 @@ describe("format equivalence", () => {
     expect(markdown).toContain("`src/old.ts` -> `src/new.ts` (renamed)");
     expect(markdown).toContain("### FAILED: `npm test`");
     expect(renderMarkdown(parsed)).toBe(markdown);
+  });
+});
+
+describe("output size is bounded in bytes, not just item count", () => {
+  /**
+   * A file count is not a size bound: paths have no length limit and renames
+   * render two of them, so a few hundred entries can still be megabytes. MCP
+   * spends this from a context window.
+   */
+  it("stops listing once the byte budget is spent", () => {
+    const longPath = "d".repeat(400);
+    const changedFiles = Array.from({ length: 200 }, (_, index) => ({
+      path: `${longPath}/file-${index}.txt`,
+      status: "added" as const,
+    }));
+
+    const markdown = renderMarkdown(result({ changedFiles }), {
+      maxListedFiles: 200,
+      maxListedBytes: 4096,
+    });
+
+    expect(Buffer.byteLength(markdown, "utf8")).toBeLessThan(8192);
+    expect(markdown).toMatch(/more files not listed \(200 total\)/);
+    expect(markdown).toContain("Changed files: 200");
+  });
+
+  it("truncates only between whole list items", () => {
+    const changedFiles = Array.from({ length: 50 }, (_, index) => ({
+      path: `${"p".repeat(100)}-${index}.txt`,
+      status: "added" as const,
+    }));
+
+    const markdown = renderMarkdown(result({ changedFiles }), { maxListedBytes: 900 });
+
+    for (const line of markdown.split("\n")) {
+      // Every rendered entry is a complete, closed inline-code span.
+      if (line.startsWith("- `")) {
+        expect(line.endsWith("(added)")).toBe(true);
+      }
+    }
+  });
+
+  it("counts multi-byte paths by bytes rather than characters", () => {
+    const changedFiles = Array.from({ length: 100 }, (_, index) => ({
+      path: `${"é".repeat(200)}-${index}.txt`,
+      status: "added" as const,
+    }));
+
+    const markdown = renderMarkdown(result({ changedFiles }), { maxListedBytes: 2048 });
+
+    expect(Buffer.byteLength(markdown, "utf8")).toBeLessThan(4096);
+  });
+
+  it("has a bounded default", () => {
+    expect(DEFAULT_MAX_LISTED_BYTES).toBeGreaterThan(0);
+  });
+});
+
+describe("misleading-structure containment", () => {
+  it("escapes bidirectional overrides that would disguise a filename", () => {
+    const markdown = renderMarkdown(
+      result({ changedFiles: [{ path: "gnp.‮gpj.exe", status: "added" }] }),
+    );
+
+    expect(markdown).not.toContain("‮");
+    expect(markdown).toContain("\\u202e");
   });
 });

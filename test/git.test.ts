@@ -129,6 +129,67 @@ describe("inspectChanges", () => {
     expect(inspectChanges(repository).changedFiles).toEqual([{ path: "added file.txt", status: "added" }]);
   });
 
+  /**
+   * These describe *net* change from where the branch started. Composing a
+   * committed diff with a working-tree status could not express cancellation,
+   * so a file added in a commit and then deleted on disk was reported as
+   * "added" despite no longer existing anywhere.
+   */
+  describe("net change against the merge base", () => {
+    it("omits a file that was committed then deleted in the working tree", () => {
+      const repository = newRepository();
+      git(repository, "checkout", "-q", "-b", "feature");
+      write(repository, "transient.txt", "here\n");
+      commit(repository, "add transient");
+      rmSync(join(repository, "transient.txt"));
+
+      expect(inspectChanges(repository).changedFiles).toEqual([]);
+    });
+
+    it("omits a committed modification that was restored to the base contents", () => {
+      const repository = newRepository();
+      git(repository, "checkout", "-q", "-b", "feature");
+      write(repository, "keep me.txt", "changed\n");
+      commit(repository, "modify");
+      write(repository, "keep me.txt", "original\n");
+
+      expect(inspectChanges(repository).changedFiles).toEqual([]);
+    });
+
+    it("reports a committed delete that was recreated with new contents as modified", () => {
+      const repository = newRepository();
+      git(repository, "checkout", "-q", "-b", "feature");
+      git(repository, "rm", "-q", "keep me.txt");
+      commit(repository, "delete");
+      write(repository, "keep me.txt", "resurrected with different contents\n");
+
+      expect(inspectChanges(repository).changedFiles).toEqual([
+        { path: "keep me.txt", status: "modified" },
+      ]);
+    });
+
+    it("omits a rename that was renamed back", () => {
+      const repository = newRepository();
+      git(repository, "checkout", "-q", "-b", "feature");
+      git(repository, "mv", "old name.txt", "new name.txt");
+      commit(repository, "rename");
+      git(repository, "mv", "new name.txt", "old name.txt");
+
+      expect(inspectChanges(repository).changedFiles).toEqual([]);
+    });
+
+    it("still reports a committed delete that stays deleted", () => {
+      const repository = newRepository();
+      git(repository, "checkout", "-q", "-b", "feature");
+      git(repository, "rm", "-q", "gone.txt");
+      commit(repository, "delete");
+
+      expect(inspectChanges(repository).changedFiles).toEqual([
+        { path: "gone.txt", status: "deleted" },
+      ]);
+    });
+  });
+
   it("lists untracked files in a repository with no commits", () => {
     const repository = temporaryDirectory();
     git(repository, "init", "-q", "-b", "main", ".");

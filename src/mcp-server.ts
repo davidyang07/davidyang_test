@@ -55,4 +55,4 @@ server.registerTool(
 );
 
 await server.connect(new StdioServerTransport());
-console.error(`repository-inspector MCP server ready (read-only, root: ${root})`);
+console.error(`repository-inspector MCP server ready (validation disabled, root: ${root})`);

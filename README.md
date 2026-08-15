@@ -12,7 +12,8 @@ writes a review report.
 - Produces a structured `ReviewResult`, from which every output format is
   rendered.
 - Writes that result as Markdown or JSON.
-- Exposes read-only repository inspection to AI clients over MCP.
+- Exposes repository inspection to AI clients over MCP without an explicit
+  validation-command capability.
 
 Requires Node.js >= 20.
 
@@ -33,7 +34,7 @@ earlier, so the CLI grants no privilege the caller did not already hold.
 
 MCP is intended for AI clients and deliberately has reduced capabilities. A tool
 call is issued by a model whose context may contain text from the repository
-being inspected, so it gets inspection only — never command execution. Both
+being inspected, so it receives no validation- or shell-command input. Both
 interfaces call the same core and render the same result type, so they cannot
 disagree about what they found.
 
@@ -135,19 +136,26 @@ commit and then deleted on disk is not reported.
   intact.
 - Git commands run with a 60-second timeout.
 
-### Inspection does not execute repository-controlled programs
+### Git inspection hardening and residual trust boundary
 
 Several Git settings name a program for Git to run, and they can come from the
 *inspected* repository's own `.git/config` — `core.fsmonitor`, for instance, is
-executed by `git status`. Every Git invocation forces those settings off
-(`core.fsmonitor`, `diff.external`, external diff and textconv drivers, the
-pager) and removes repository-selecting `GIT_*` environment variables, so
-inspecting a repository cannot run code from it and cannot be redirected to a
-different repository by an inherited variable.
+executed by `git status`. Every Git invocation disables several known vectors
+(`core.fsmonitor`, `diff.external`, external diff and textconv drivers, and the
+pager) and removes repository-selecting `GIT_*` environment variables.
+
+This is defense in depth, not a complete Git sandbox. Git may consult other
+local repository configuration and attributes that invoke external helpers; for
+example, a clean filter can be selected by `.gitattributes` and implemented by a
+program named in local `.git/config`. Point the inspector only at repositories
+whose local Git configuration is trusted. Cloned repository contents alone do
+not normally transfer `.git/config`, but local configuration remains part of the
+trust boundary.
 
 ## MCP
 
-A stdio server exposing read-only inspection.
+A stdio server exposing repository inspection without a validation-command
+capability.
 
 ```bash
 npm run mcp-server -- /path/to/repo     # or set INSPECTOR_REPO_ROOT
@@ -157,19 +165,24 @@ The repository root is chosen by the person starting the server: first argument,
 then `INSPECTOR_REPO_ROOT`, then the working directory. The server refuses to
 start if that path is not a directory.
 
-It exposes one tool, `review_repository`, annotated `readOnlyHint: true`:
+It exposes one tool, `review_repository`. Its annotations use the SDK's
+conservative side-effect values (`readOnlyHint: false`, destructive and
+open-world hints true) because a locally configured Git helper may have effects
+outside the inspector's control:
 
 | Field | Type | Meaning |
 |---|---|---|
 | `repoPath` | optional string | Repository to inspect, relative to the pinned root. Omit for the root itself. |
 | `baseRef` | optional string | Ref to compare against. Same default chain as the CLI. |
 
-- **No command execution.** The tool accepts no command input of any kind. The
-  schema is closed (`additionalProperties: false`), so a request carrying
-  `validationCommands` is rejected with an explicit validation error rather than
-  silently ignored. Behind the schema, the core requires an `allowValidation`
-  capability that this adapter does not hold, so validation is unreachable even
-  if the schema were widened.
+- **No explicit command capability.** The tool accepts no validation or shell
+  command input. The schema is closed (`additionalProperties: false`), so a
+  request carrying `validationCommands` is rejected with an explicit validation
+  error rather than silently ignored. Behind the schema, the core requires an
+  `allowValidation` capability that this adapter does not hold, so MCP clients
+  cannot invoke `runValidations` even if the schema were widened. This does not
+  sandbox Git inspection; the residual local-configuration boundary is described
+  above.
 - **Path confinement.** A client-supplied `repoPath` is canonicalised and must
   resolve inside the pinned root. Because Git searches *upward* for a working
   tree, the repository Git actually discovers is checked again before any
@@ -236,6 +249,9 @@ of that value, and neither adapter re-implements review logic.
 
 ## Known limitations
 
+- Git inspection is not sandboxed. Known configuration-based execution vectors
+  are disabled as defense in depth, but local `.git/config` remains trusted
+  because Git may invoke other configured helpers.
 - Untracked files are included, so results depend on the current working-tree
   state: two runs at the same commit can legitimately differ.
 - Validations run sequentially; there is no parallel execution.

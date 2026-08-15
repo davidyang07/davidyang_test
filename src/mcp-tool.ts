@@ -28,16 +28,19 @@ export const REVIEW_TOOL_TITLE = "Review Git repository";
 
 export const REVIEW_TOOL_DESCRIPTION = `Inspect a Git repository and return a Markdown review report listing the files that differ from the base ref: committed changes, uncommitted working-tree changes, and untracked files. Results therefore reflect the working tree at the time of the call, not a commit alone.
 
-Read-only. This tool cannot execute commands: it runs no build, test, lint, or other validation, and it accepts no command input of any kind. Requests to run commands cannot be satisfied here — a human must run them from the Repository Inspector CLI (--validate).
+This interface exposes no validation or shell-command input, and core prevents it from invoking runValidations. Explicit validations remain a human-invoked CLI capability (--validate). Git inspection disables several known configuration-based execution vectors as defense in depth, but it is not a sandbox: Git may consult local repository configuration and attributes that invoke external helpers. Use it only with repositories whose local .git/config is trusted. Cloned repository contents alone do not normally transfer .git/config, but local configuration remains part of the trust boundary.
 
 Scope: only the repository the operator pinned when starting this server, and directories beneath it. Paths outside that root are rejected.`;
 
 export const REVIEW_TOOL_ANNOTATIONS: ToolAnnotations = {
   title: REVIEW_TOOL_TITLE,
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
+  // The SDK defines readOnlyHint as a claim that the tool does not modify its
+  // environment. A locally configured Git helper may have arbitrary effects,
+  // so use the SDK's conservative values rather than overstate the guarantee.
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
 };
 
 /**

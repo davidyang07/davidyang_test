@@ -32,14 +32,13 @@ type GitResult =
 const GIT_TIMEOUT_MS = 60_000;
 
 /**
- * Config forced off for every invocation.
+ * Defense-in-depth config applied to every invocation.
  *
- * Inspection is advertised as read-only, but several git settings name a
- * program for git to run, and they can come from the inspected repository's own
- * `.git/config` rather than from the operator. `core.fsmonitor` is the sharp
- * one: a non-boolean value is a hook command that `git status` executes, which
- * would let merely *looking* at a repository run code from it — over MCP, at the
- * request of a model. The rest are the same hazard through diff machinery.
+ * Several known git settings name programs for git to run, and they can come
+ * from the inspected repository's local `.git/config`. These overrides reduce
+ * that risk, but they are not a complete sandbox: git can consult other local
+ * configuration and attributes that invoke external helpers. The repository's
+ * local git configuration therefore remains part of the trust boundary.
  */
 const HARDENED_CONFIG = [
   "core.fsmonitor=false",
@@ -90,7 +89,8 @@ function hardenedEnvironment(): NodeJS.ProcessEnv {
  * Runs git with an argument vector — never a shell string — so repository
  * paths and refs cannot be reinterpreted as shell syntax.
  *
- * Every invocation is hardened the same way, so no call site can forget.
+ * Every invocation receives the same defense-in-depth settings, so no call site
+ * can accidentally omit the known mitigations.
  */
 function runGit(cwd: string, args: string[]): GitResult {
   const configuration = HARDENED_CONFIG.flatMap((setting) => ["-c", setting]);
@@ -125,10 +125,6 @@ function runGit(cwd: string, args: string[]): GitResult {
  * always relative to the root).
  */
 export function discoverRepositoryRoot(repositoryPath: string): string {
-  return repositoryRoot(repositoryPath);
-}
-
-function repositoryRoot(repositoryPath: string): string {
   if (!existsSync(repositoryPath)) {
     throw new GitError("not-a-repository", `Repository path does not exist: ${repositoryPath}`);
   }
@@ -214,7 +210,7 @@ export type GitInspection = {
  * say which happened.
  */
 export function inspectChanges(repositoryPath: string, baseRef?: string): GitInspection {
-  const root = repositoryRoot(repositoryPath);
+  const root = discoverRepositoryRoot(repositoryPath);
   const base = resolveBaseRefFromRoot(root, baseRef);
 
   const files = new Map<string, ChangedFile>();
@@ -275,7 +271,10 @@ function netChanges(root: string, base: string): ChangedFile[] {
     "--", // no path filter; also stops git treating the revision as a file name
   ]);
   if (!result.ok) {
-    throw new GitError("git-failed", `Could not diff ${base}...HEAD: ${result.stderr}`);
+    throw new GitError(
+      "git-failed",
+      `Could not compare the merge base of ${base} with the working tree: ${result.stderr}`,
+    );
   }
   return parseNameStatus(result.stdout);
 }

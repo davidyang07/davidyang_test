@@ -45,12 +45,13 @@ afterEach(() => {
   }
 });
 
-describe("git configuration cannot make inspection execute code", () => {
+describe("specific Git configuration execution-vector mitigations", () => {
   /**
    * `core.fsmonitor` names a hook program that `git status` runs. It lives in
    * the inspected repository's own .git/config, so without hardening, merely
-   * looking at a repository could run code from it — including over MCP, where
-   * the request comes from a model and the tool advertises readOnlyHint.
+   * looking at a repository could run code from it. This test proves the
+   * core.fsmonitor override specifically; it is not a claim that Git inspection
+   * is a complete sandbox.
    */
   it("does not run a configured core.fsmonitor hook", () => {
     const repository = newRepository();
@@ -168,7 +169,7 @@ describe("MCP repository-root confinement", () => {
   });
 });
 
-describe("inherited environment cannot re-point the inspection", () => {
+describe("inherited GIT_DIR and GIT_WORK_TREE overrides", () => {
   /**
    * GIT_DIR and GIT_WORK_TREE override repository discovery. If they leaked in
    * from the process environment, the repository named by path would not be the

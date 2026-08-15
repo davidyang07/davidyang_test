@@ -71,10 +71,10 @@ Ordered so each step left the tree green, and grouped by theme rather than file.
    separately, capped at 32 KiB each with explicit truncation accounting, a
    120 s per-command timeout kills the process tree, and stdin is closed.
 3. **CLI-first MCP capability boundary.** The parameter binding was fixed, the
-   `any`-typed handler replaced, the schema closed with `.strict()`, and
-   validation made unreachable — not by omission, but because core rejects
-   commands without the `allowValidation` capability the MCP adapter does not
-   hold. Client paths are confined to an operator-pinned root.
+   `any`-typed handler replaced, the schema closed with `.strict()`, and explicit
+   validation commands made unreachable from MCP — not by omission, but because
+   core rejects them without the `allowValidation` capability the MCP adapter does
+   not hold. Client paths are confined to an operator-pinned root.
 4. **Robust Git change detection.** NUL-delimited parsing, correct rename
    handling (including the field-order difference between `git diff -z` and
    `git status -z`), verbatim Unicode and whitespace, untracked files, repository
@@ -96,22 +96,25 @@ Ordered so each step left the tree green, and grouped by theme rather than file.
    tsconfig restores the declared path and ships no tests.
 
 Two changes came from the security work after the first integration: every Git
-invocation now disables repository-controlled settings that name a program for
-Git to run (`core.fsmonitor` is executed by `git status`) and scrubs
-repository-selecting `GIT_*` variables; and MCP re-checks the repository Git
-actually discovers, because Git searches upward and pinning a subdirectory
-otherwise resolved to the parent repository.
+invocation now disables several known configuration-based execution vectors
+(`core.fsmonitor` is executed by `git status`) and scrubs repository-selecting
+`GIT_*` variables; and MCP re-checks the repository Git actually discovers,
+because Git searches upward and pinning a subdirectory otherwise resolved to the
+parent repository. The Git settings are defense in depth rather than a complete
+sandbox: local `.git/config` remains part of the trust boundary because Git may
+consult other configuration and attributes that invoke external helpers.
 
 ## What did you intentionally not do?
 
-- **No Docker or container sandbox.** The boundary this product needs is *who is
-  asking*, and that is enforceable with a capability flag and default-deny. A
-  sandbox would be infrastructure standing in for a decision already made
-  correctly at the interface layer.
-- **No command authorization or policy framework.** Nothing in the current
-  design needs one: the CLI caller is trusted and MCP is default-deny. A policy
-  engine would be speculative machinery for a capability that is currently
-  refused outright.
+- **No Docker, container, or complete Git sandbox.** The capability gate prevents
+  MCP clients from explicitly requesting validation commands, and known Git
+  helper vectors are disabled as defense in depth. Git can still consult trusted
+  local repository configuration, so the inspector should be pointed only at
+  repositories whose local `.git/config` is trusted.
+- **No command authorization or policy framework.** The CLI caller is trusted,
+  while MCP is default-deny for the explicit validation-command capability. A
+  policy engine would be speculative machinery for a capability that is not
+  exposed there.
 - **No plugin or configuration architecture.** No requirement called for it, and
   it would add a format to version, validate and document.
 - **No concurrent validation scheduler.** Sequential execution is deterministic,
@@ -135,16 +138,15 @@ otherwise resolved to the parent repository.
   on a workstation or in CI, against a repository they already have checked out,
   in a shell they already control.
 
-- **Trust boundary and allowed capabilities:** the boundary is drawn at
-  arbitrary command execution, the only capability here that can change state or
-  exfiltrate data. A developer typing `--validate "npm test"` has performed an
-  authorization act and gains no privilege they did not already hold. An MCP tool
-  call is issued by a model whose context may include text from the repository
-  being inspected, so that same parameter would turn "an AI reads a repo" into
-  "an AI runs code from that repo". MCP therefore gets repository inspection and
-  no execution: the schema is closed so a command parameter is rejected
-  explicitly, and behind it core refuses execution without a capability the MCP
-  adapter does not hold. Both interfaces share the same core and result type.
+- **Trust boundary and allowed capabilities:** the explicit validation shell
+  capability is available only to the CLI. A developer typing `--validate "npm
+  test"` has performed an authorization act and gains no privilege they did not
+  already hold. An MCP tool call is issued by a model whose context may include
+  text from the repository being inspected, so its schema exposes no validation
+  or shell-command input, and core prevents that adapter from invoking
+  `runValidations`. Git inspection separately applies defense-in-depth settings
+  for known helper vectors, but is not a sandbox; local `.git/config` remains
+  trusted. Both interfaces share the same core and result type.
 
 - **Reliability, discoverability, latency/context, and output tradeoffs:** the
   CLI has explicit flags, actionable errors, a documented exit-code contract and
@@ -303,7 +305,8 @@ descendant alive to 300 s.
 
 For the security fixes I ran a **control experiment** first, so the negative
 results mean something: a repository configured with `core.fsmonitor` does run
-its hook under plain `git status`, and does not run it during inspection.
+its hook under plain `git status`, and does not run it during inspection. This
+proves that specific override, not a universal property of Git configuration.
 
 **A real defect was found during that manual pass**, not by the test suite:
 `--out` was validated *after* the review, so
@@ -343,6 +346,10 @@ process and asserts on its exit rather than on a resolved promise.
 
 Current limitations:
 
+- Git inspection is not a sandbox. It disables several known configuration-based
+  execution vectors, but Git may consult other local repository configuration
+  and attributes that invoke external helpers. Repositories' local `.git/config`
+  must therefore be trusted; cloned contents alone do not normally transfer it.
 - Untracked files are included by default, so results depend on the current
   working-tree state: two runs at the same commit can legitimately differ. This
   is a deliberate product choice — an untracked file is the change most likely to
@@ -380,3 +387,6 @@ The next three things I would do:
 
 - Start: Aug 14th, 2:30PM
 - Finish: Aug 14th, 4:00PM
+
+- Note: Work was interrupted by a high-priority task and resumed later; total
+  focused assessment time remained under 90 minutes.

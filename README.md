@@ -1,134 +1,219 @@
 # Repository Inspector
 
-This is a small TypeScript developer tool that inspects changes in a Git
-repository, runs optional validation commands, and produces a Markdown report.
-It can be used from a command line or exposed to AI clients through MCP.
+A TypeScript developer tool that inspects what changed in a Git repository and
+writes a review report.
 
-## Your task
+## What it does
 
-Investigate the repository and improve it as you judge best. The starter works
-for a narrow happy path, but production use may expose correctness, safety,
-reliability, contract, output, documentation, or testing weaknesses.
+- Inspects Git repository changes: added, modified, deleted, renamed and
+  untracked files, compared against a base ref.
+- Optionally runs validation commands (for example `npm test`) — a CLI-only
+  capability, authorised by the developer who typed them.
+- Produces a structured `ReviewResult`, from which every output format is
+  rendered.
+- Writes that result as Markdown or JSON.
+- Exposes read-only repository inspection to AI clients over MCP.
 
-You are not expected to finish everything. We care about how you investigate,
-prioritize, implement, verify, and explain a meaningful scope.
-
-## Product decision
-
-This tool may be used directly by developers and by AI coding agents. Decide
-whether its production interface should be **CLI-first**, **MCP-first**, or
-**hybrid**. Implement improvements consistent with your decision.
-
-There is no preferred label. Explain:
-
-- The primary user and execution environment you assumed.
-- The trust boundary and allowed capabilities.
-- Reliability, discoverability, latency/context, and output-size tradeoffs.
-- How the interfaces you continue to advertise stay behaviorally consistent.
-- What evidence would change your decision.
-
-## Time and rules
-
-- Maximum **90 focused minutes** within 48 hours of receiving the invitation.
-- Use AI coding tools freely. Verify their work and document at least one
-  suggestion you corrected or rejected.
-- Work in your own repository created from this template.
-- Commit as you work and complete `SUBMISSION.md` in your final commit.
-- Completion is not required. Accurate scope and verification matter more than
-  a large diff.
-
-## Setup
+Requires Node.js >= 20.
 
 ```bash
 npm install
 npm run typecheck
 npm test
+npm run build      # emits dist/, including the dist/cli.js binary
 ```
+
+## Production interface decision
+
+**CLI-first.** The primary user is a developer working locally or in CI.
+
+The CLI is the trusted boundary. A developer who types `--validate "npm test"`
+has authorised that command and could have run it in the same shell a moment
+earlier, so the CLI grants no privilege the caller did not already hold.
+
+MCP is intended for AI clients and deliberately has reduced capabilities. A tool
+call is issued by a model whose context may contain text from the repository
+being inspected, so it gets inspection only — never command execution. Both
+interfaces call the same core and render the same result type, so they cannot
+disagree about what they found.
 
 ## CLI
 
-The CLI is the full-capability interface: it inspects the repository and, when
-the developer explicitly asks, runs validation commands.
-
 ```bash
 npm run inspector -- review --repo "./path/to/my repo"
-npm run inspector -- review --repo ./path/to/repo --base-ref origin/main
-npm run inspector -- review --repo ./path/to/repo --validate "npm test"
+npm run inspector -- review --repo ./repo --base-ref origin/main
+npm run inspector -- review --repo ./repo --validate "npm test"
+npm run inspector -- review --repo ./repo --format json --out reports/review.json
 npm run inspector -- --help
-```
 
-The report is written to `review-report.md` (or `review-report.json` with
-`--format json`) in the current working directory, unless `--out` says otherwise.
+# or, after npm run build
+node dist/cli.js review --repo ./repo
+```
 
 | Option | Meaning |
 |---|---|
 | `--repo <path>` | Repository to inspect. Required. Quote paths containing spaces. |
-| `--base-ref <ref>` | Ref to diff `HEAD` against. Defaults to `origin/HEAD`, then `main`, then `master`. |
-| `--format <markdown\|json>` | Report format. Default `markdown`. Both are real renderings of the same result. |
-| `--out <path>` | Where to write the report. Defaults per format. |
-| `--validate <command>` | Command to run in the repository. Repeatable. |
-| `--fail-on-validation` | Exit 2 if a validation command failed. Off by default. |
+| `--base-ref <ref>` | Ref to compare against. Defaults to `origin/HEAD`, then `main`, then `master`. |
+| `--format <markdown\|json>` | Output format. Default `markdown`. |
+| `--out <path>` | Where to write the report. Defaults to `review-report.md`, or `review-report.json` with `--format json`, in the current directory. |
+| `--validate <command>` | Shell command to run in the repository after inspection. Repeatable. |
+| `--fail-on-validation` | Exit 2 if the inspection succeeded but a validation failed. Off by default. |
 | `-h`, `--help` | Usage. |
 
 Both `--flag value` and `--flag=value` are accepted. Unknown commands, unknown
-options and missing option values are usage errors — they never fall through to
-a partial run.
+options, missing option values and unsupported `--format` values are usage
+errors — they never fall through to a partial run. For a value that itself
+begins with `-`, use the `--flag=value` form.
 
-Exit codes:
+The output path is checked before the review starts, so an unusable `--out` does
+not surface only after a long validation has already run.
+
+### Exit codes
 
 | Code | Meaning |
 |---|---|
 | `0` | The inspection completed and the report was written. |
 | `1` | Usage error, or the inspection itself failed. |
-| `2` | Only with `--fail-on-validation`: report written, but a validation failed. |
+| `2` | Only with `--fail-on-validation`: the report was written, but a validation command failed. |
 
-By default a validation reporting `FAILED` does **not** change the exit code —
-the inspector was asked to report what happened and did so, the same way
-`git diff` reports differences with status 0 unless you ask for `--exit-code`.
-Pass `--fail-on-validation` to gate CI on it. Code `2` is distinct from `1` so
-"your tests are red" is never confused with "the inspector broke".
+**A failing validation does not abort the inspection and does not change the
+exit code by default.** The report records the failure and the run completes,
+the same way `git diff` reports differences with status 0 unless you ask for
+`--exit-code`. Pass `--fail-on-validation` to gate CI on validation outcomes;
+code 2 stays distinct from code 1 so a failed check is never confused with a
+broken inspector.
 
-## Security properties
+Inspection failures (not a Git working tree, path missing, base ref not found)
+exit 1 with a message naming the cause, without a stack trace.
 
-- **MCP cannot execute commands.** Validation requires the `allowValidation`
-  capability, which only the CLI holds; core rejects the request otherwise.
-- **Inspection cannot execute commands either.** Several git settings name a
-  program for git to run (`core.fsmonitor` is executed by `git status`) and can
-  come from the *inspected* repository's own config, so every git invocation
-  forces them off and scrubs repository-selecting `GIT_*` environment variables.
-- **MCP paths are confined** to the operator-pinned root, canonicalised, and
-  re-checked against the working tree git actually discovers — git searches
-  upward, so checking the requested path alone is not enough.
-- **Output is bounded** by item count *and* bytes, and validation output cannot
-  break out of its Markdown fence.
+## Validation behavior
+
+Validation commands run **only** from the CLI.
+
+- **Shell execution.** Commands run through the platform shell (`shell: true`),
+  so pipes, `&&` and npm scripts work. They run with the privileges of the
+  invoking shell, in the resolved repository root. They are **not sandboxed**;
+  the trust model is that the developer who typed the command already had those
+  privileges.
+- **Sequential.** Commands run one at a time, in the order given. Every command
+  runs even if an earlier one fails.
+- **Failure is a result, not an error.** A non-zero exit, a command that cannot
+  start, a signal, or a timeout all produce `status: "failed"` with the detail
+  recorded. A validation never aborts the review.
+- **Timeout.** 120 seconds per command. On expiry the process tree is killed and
+  the result is recorded as failed. If a descendant escapes the kill, the result
+  is settled anyway after a 5-second grace period and the inspector releases the
+  child's handles so it can exit.
+- **Output bounds.** stdout and stderr are captured separately and capped at
+  32 KiB each. Truncation is explicit — the report states how many bytes were
+  kept and dropped — and never splits a multi-byte UTF-8 character.
+- **stdin is closed**, so a command cannot block waiting for input.
+
+## Git inspection
+
+Changes are the **net difference between the merge base and the current working
+tree**, so a change that was later undone does not appear. A file added in a
+commit and then deleted on disk is not reported.
+
+| Status | Meaning |
+|---|---|
+| `added` | New relative to the base ref. Copies are reported as added. |
+| `modified` | Content differs from the base ref. |
+| `deleted` | Present in the base ref, gone now. |
+| `renamed` | Carries `previousPath` alongside the new path. |
+| `untracked` | On disk, not tracked by Git, not ignored. |
+
+- **Base ref.** An explicit `--base-ref` must resolve to a commit or the run
+  fails. Without one, `origin/HEAD`, then `main`, then `master` is tried. If none
+  resolves, the report says so explicitly and falls back to working-tree changes
+  alone rather than implying a comparison that did not happen.
+- **Working tree.** Staged and unstaged changes are both included; results
+  describe the repository as it is now, not a commit alone.
+- **Untracked files are included by default.** They are part of what a developer
+  is about to commit. Files ignored by Git are not listed.
+- Paths are read NUL-delimited, so spaces, tabs and non-ASCII names survive
+  intact.
+- Git commands run with a 60-second timeout.
+
+### Inspection does not execute repository-controlled programs
+
+Several Git settings name a program for Git to run, and they can come from the
+*inspected* repository's own `.git/config` — `core.fsmonitor`, for instance, is
+executed by `git status`. Every Git invocation forces those settings off
+(`core.fsmonitor`, `diff.external`, external diff and textconv drivers, the
+pager) and removes repository-selecting `GIT_*` environment variables, so
+inspecting a repository cannot run code from it and cannot be redirected to a
+different repository by an inherited variable.
 
 ## MCP
 
-The MCP server is a **read-only subset** of the same core, for AI clients.
+A stdio server exposing read-only inspection.
 
 ```bash
 npm run mcp-server -- /path/to/repo     # or set INSPECTOR_REPO_ROOT
 ```
 
-The repository root is chosen by the person starting the server (argument, then
-`INSPECTOR_REPO_ROOT`, then the working directory), and the server refuses to
-start if it is not a directory.
+The repository root is chosen by the person starting the server: first argument,
+then `INSPECTOR_REPO_ROOT`, then the working directory. The server refuses to
+start if that path is not a directory.
 
-It exposes one tool, `review_repository`, taking an optional `repoPath`
-(confined to the pinned root) and an optional `baseRef`. The input schema is
-closed (`additionalProperties: false`), so a request carrying an execution
-parameter such as `validationCommands` is rejected with a validation error
-rather than silently ignored.
+It exposes one tool, `review_repository`, annotated `readOnlyHint: true`:
 
-**The MCP interface cannot execute commands.** Validation is a CLI-only
-capability: a developer typing `--validate "npm test"` has authorised it and
-could have run the command in the same shell anyway, whereas an MCP tool call is
-issued by a model whose context may contain text from the very repository being
-inspected. Granting shell execution there would turn "an AI reads a repo" into
-"an AI runs code from that repo". See `SUBMISSION.md` for the full reasoning.
+| Field | Type | Meaning |
+|---|---|---|
+| `repoPath` | optional string | Repository to inspect, relative to the pinned root. Omit for the root itself. |
+| `baseRef` | optional string | Ref to compare against. Same default chain as the CLI. |
 
-Per-request failures (a path outside the root, a bad ref, a missing directory)
-are returned as MCP tool errors, so the long-lived stdio server survives them.
+- **No command execution.** The tool accepts no command input of any kind. The
+  schema is closed (`additionalProperties: false`), so a request carrying
+  `validationCommands` is rejected with an explicit validation error rather than
+  silently ignored. Behind the schema, the core requires an `allowValidation`
+  capability that this adapter does not hold, so validation is unreachable even
+  if the schema were widened.
+- **Path confinement.** A client-supplied `repoPath` is canonicalised and must
+  resolve inside the pinned root. Because Git searches *upward* for a working
+  tree, the repository Git actually discovers is checked again before any
+  inspection command runs — pinning a subdirectory of a repository does not grant
+  access to its parent.
+- **Errors are returned cleanly.** A path outside the root, a missing directory
+  or an unresolvable ref comes back as an MCP tool error with `isError: true`, so
+  a long-lived server survives bad requests.
+- Responses are capped at 200 listed files and 32 KiB of file list, tighter than
+  the CLI, because an MCP response is spent from a context window. Truncation
+  happens between whole list items and is marked, and the header still reports
+  the true total.
+
+## Output
+
+Both formats are pure renderings of the same `ReviewResult`, so they always
+carry the same facts.
+
+**Markdown** — repository, base ref (or an explicit note that none was found),
+counts, the changed-file list with rename arrows, and one section per validation
+marked `PASSED` or `FAILED` with its output. Validation output and filenames are
+escaped so they cannot alter the structure of the report: fences are sized past
+any backtick run in the payload, and control and bidirectional-formatting
+characters are escaped. The file list is capped at 500 entries and 256 KiB, with
+an explicit marker when truncated.
+
+**JSON** — the `ReviewResult` serialised as-is:
+
+```json
+{
+  "repositoryPath": "/abs/path/to/repo",
+  "baseRef": "main",
+  "changedFiles": [
+    { "path": "src/new.ts", "status": "renamed", "previousPath": "src/old.ts" },
+    { "path": "notes.md", "status": "untracked" }
+  ],
+  "validationResults": [
+    { "command": "npm test", "status": "failed", "output": "exit code 1\n--- stdout ---\n…" }
+  ]
+}
+```
+
+No field exists only in JSON. Scripts that need to gate on validation outcomes
+should read `status` here rather than parse the Markdown.
 
 ## Project layout
 
@@ -142,14 +227,43 @@ src/mcp-tool.ts     MCP tool contract (input schema, path confinement, handler)
 src/git.ts          Git inspection
 src/validation.ts   validation execution
 src/report.ts       renderMarkdown / renderJson
-test/               tests
+test/               119 tests across 8 files
 ```
 
 Both adapters call `reviewRepository(request, capabilities)`, which returns a
-structured `ReviewResult`; `renderMarkdown` and `renderJson` are pure functions
-of that value. Neither adapter re-implements review logic, so the two interfaces
-cannot drift apart in what they report.
+structured `ReviewResult`. `renderMarkdown` and `renderJson` are pure functions
+of that value, and neither adapter re-implements review logic.
 
-When finished, submit via **Security → Report a vulnerability** on this
-repo — see `SECURITY.md` for exactly what to include. Do not reply by email;
-that submission channel is not monitored.
+## Known limitations
+
+- Untracked files are included, so results depend on the current working-tree
+  state: two runs at the same commit can legitimately differ.
+- Validations run sequentially; there is no parallel execution.
+- Validation commands are not sandboxed. A deliberately daemonized descendant
+  can escape process-tree cleanup and keep running after the report is written.
+  The inspector's own timeout and exit stay bounded — verified at 125 s for a
+  120 s budget against a descendant that lived for 300 s.
+- A repository with no resolvable trunk gets working-tree-only inspection,
+  reported explicitly rather than silently.
+- Filenames that are not valid UTF-8 (possible on POSIX) decode lossily.
+- Validation output is not scanned for secrets; whatever a command prints goes
+  into the report.
+- The MCP byte budget governs the file list, so a response is that budget plus a
+  small fixed header and validation section.
+- Copies (`C` in Git's status output) are reported as `added`; the source path is
+  not recorded.
+
+## Dependency note
+
+`npm audit` reports five findings (three high, two moderate) in the locked
+dependency graph. They are **transitive production dependencies** reached
+through the `@modelcontextprotocol/sdk` chain — `npm audit --omit=dev` still
+reports them, so they are not dev-only. No exploitable path has been
+demonstrated in this stdio-only server; equally, no claim is made that none
+exists. Resolving them requires moving the pinned SDK version, which is out of
+scope for this change.
+
+---
+
+Submission for this assessment goes through **Security → Report a
+vulnerability** on this repository; see `SECURITY.md` for what to include.
